@@ -48,6 +48,9 @@ export type Cancellations = {
 export class BackgroundWork {
   private tasks = new Map<string, Task>();
   private scheduled: Scheduled[] = [];
+  /** Cancellations as last read, plus this process's own: a read that fails
+   *  later must not bring a cancelled check-in back. */
+  private cancelled: Record<string, string> = {};
   /** Every task's name: it leaves the live set before it reports its end. */
   private labels = new Map<string, string>();
   /** Tasks that ended and that the agent hasn't been told about yet. */
@@ -139,7 +142,7 @@ export class BackgroundWork {
   /** The Stop hook's list of everything scheduled to wake this session. */
   setScheduled(crons: SessionCronSummary[]): void {
     const before = new Map(this.scheduled.map((s) => [s.id, s]));
-    const cancelled = crons.length ? this.cancellations.read() : {};
+    const cancelled = crons.length ? this.readCancelled() : {};
     this.scheduled = crons
       .filter((c) => !(c.id in cancelled))
       .map((c) => {
@@ -157,21 +160,32 @@ export class BackgroundWork {
     if (this.scheduled.length || before.size) this.onChange(this.list());
   }
 
-  /** Cancel a scheduled check-in. False when `id` isn't one. */
+  /** Cancel a scheduled check-in. False when `id` isn't one; throws, with it
+   *  still listed, when the cancellation can't be saved. */
   cancelScheduled(id: string): boolean {
     const task = this.scheduled.find((s) => s.id === id);
     if (!task) return false;
     this.cancellations.add(id, task.promptHash);
+    this.cancelled[id] = task.promptHash;
     this.scheduled = this.scheduled.filter((s) => s.id !== id);
     this.onChange(this.list());
     return true;
+  }
+
+  private readCancelled(): Record<string, string> {
+    try {
+      this.cancelled = { ...this.cancelled, ...this.cancellations.read() };
+    } catch {
+      // momentarily unreadable — what we know still holds
+    }
+    return this.cancelled;
   }
 
   /** Whether a scheduled prompt that is about to run was cancelled. */
   isCancelled(prompt: string): boolean {
     const hash = promptHash(prompt);
     if (this.scheduled.some((s) => s.promptHash === hash)) return false;
-    return Object.values(this.cancellations.read()).includes(hash);
+    return Object.values(this.readCancelled()).includes(hash);
   }
 
   /** The agent took a turn of its own: why, in one line for the thread. */

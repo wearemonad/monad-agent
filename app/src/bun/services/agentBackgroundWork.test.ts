@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
 import type { BackgroundTask } from "../../shared/backgroundTasks";
@@ -526,6 +528,28 @@ describe("when the process goes", () => {
     expect(await next.promptHook("Check mail")).toBe("blocked");
     await next.stopHook([hourly]);
     expect(tasks.s1).toEqual([]);
+  });
+
+  test("an unreadable cancellations file neither revives a check-in nor gets overwritten", async () => {
+    await send("Watch my mail", "t1");
+    const cli = sdk.processes[0]!;
+    cli.init("s1");
+    await settle();
+    const cron = { schedule: "0 * * * *", recurring: true };
+    await cli.stopHook([
+      { ...cron, id: "a", prompt: "Check mail" },
+      { ...cron, id: "b", prompt: "Check news" },
+    ]);
+    cli.result();
+    await settle();
+    await agent.stopBackgroundTask("s1", "a");
+    const file = path.join(home.workspace, ".monad/cancelled-check-ins.json");
+    fs.rmSync(file);
+    fs.mkdirSync(file); // reading it now fails, and not with "no such file"
+    expect(await cli.promptHook("Check mail")).toBe("blocked");
+    // A cancellation that can't be saved is reported, not half done.
+    expect(agent.stopBackgroundTask("s1", "b")).rejects.toThrow();
+    expect(tasks.s1!.map((t) => t.id)).toEqual(["b"]);
   });
 
   test("secrets in a task's name are masked", async () => {

@@ -56,13 +56,10 @@ type CancelledCheckIns = Record<string, Record<string, string>>;
 const cancelledPath = (wsPath: string) =>
   path.join(wsPath, ".monad", "cancelled-check-ins.json");
 
-function readCancelled(wsPath: string): CancelledCheckIns {
-  try {
-    return readJsonAtomic<CancelledCheckIns>(cancelledPath(wsPath), () => ({}));
-  } catch {
-    return {}; // momentarily unreadable — the check-in is listed again
-  }
-}
+/** Throws when the file is there but can't be read: callers that write must
+ *  not save over cancellations they couldn't see. */
+const readCancelled = (wsPath: string) =>
+  readJsonAtomic<CancelledCheckIns>(cancelledPath(wsPath), () => ({}));
 
 export function cancelledCheckIns(
   wsPath: string,
