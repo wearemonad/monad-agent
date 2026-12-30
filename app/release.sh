@@ -229,18 +229,39 @@ echo "▶ Build is Developer ID signed and notarized"
 ART="artifacts"
 MANIFEST="${CHANNEL}-macos-arm64-update.json"
 
+# --- Manifest for apps on v0.7.0 ----------------------------------------------
+# v0.7.0 (Electrobun 2.0.6) polls …-update-v2.json, and falls back to
+# …-update.json only if that is a 404. Electrobun 2.0.8 no longer writes it, so
+# the last one on R2 would keep telling those apps they are up to date. It is
+# the same manifest plus the uncompressed bundle's checksum and size.
+# Safe to drop (and delete from R2) once nobody is on v0.7.0.
+MANIFEST_V2="${CHANNEL}-macos-arm64-update-v2.json"
+# (Assigned on their own lines: a failure in `VAR=$(…) command` wouldn't stop
+# the script.)
+TAR_SHA256="$(zstd -dc "$TARBALL" | shasum -a 256 | cut -d' ' -f1)"
+TAR_SIZE="$(zstd -dc "$TARBALL" | wc -c | tr -d ' ')"
+TAR_SHA256="$TAR_SHA256" TAR_SIZE="$TAR_SIZE" bun -e '
+	const [from, to] = process.argv.slice(-2);
+	const manifest = await Bun.file(from).json();
+	manifest.artifact.tarSha256 = process.env.TAR_SHA256;
+	manifest.artifact.tarSize = Number(process.env.TAR_SIZE);
+	await Bun.write(to, JSON.stringify(manifest));
+' "$ART/$MANIFEST" "$ART/$MANIFEST_V2"
+
 echo "▶ Uploading artifacts to r2://${R2_BUCKET}…"
-# Everything except the manifest first — the manifest is the pointer that flips
-# the release live, so it must land last.
+# Everything except the manifests first — they are the pointers that flip the
+# release live, so they must land last.
 for f in "$ART"/*; do
 	name=$(basename "$f")
-	[[ "$name" == "$MANIFEST" ]] && continue
+	[[ "$name" == "$MANIFEST" || "$name" == "$MANIFEST_V2" ]] && continue
 	echo "  ↑ $name"
 	bunx wrangler r2 object put "${R2_BUCKET}/${name}" --file "$f" --remote
 done
 
-echo "  ↑ $MANIFEST (flips the release live)"
-bunx wrangler r2 object put "${R2_BUCKET}/${MANIFEST}" --file "$ART/$MANIFEST" --remote
+for name in "$MANIFEST_V2" "$MANIFEST"; do
+	echo "  ↑ $name (flips the release live)"
+	bunx wrangler r2 object put "${R2_BUCKET}/${name}" --file "$ART/$name" --remote
+done
 
 # --- GitHub release ----------------------------------------------------------
 # Runs only after R2 is fully published, so nothing hits GitHub until the update
