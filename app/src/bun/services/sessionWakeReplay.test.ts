@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { taskNotification } from "../../shared/backgroundTasks";
-import { formatImageMarker } from "../../shared/images";
 import { condenseLastExchange } from "./memoryCapture";
 import { SessionStore } from "./SessionStore";
 import {
@@ -66,7 +65,8 @@ test("images made in the background replay after the note, all of them", async (
       id,
       label,
       status: "completed",
-      result: `Generated.\n${formatImageMarker([{ path: `/i/${name}`, name }])}`,
+      result: "Generated.",
+      images: [{ path: `/i/${name}`, name }],
     });
   const { sid } = thread([
     "Draw a fox and an owl",

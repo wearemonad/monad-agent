@@ -209,6 +209,11 @@ export class BackgroundWork {
     return reports;
   }
 
+  /** Reports an earlier process of this session didn't get to tell. */
+  addReports(reports: JobReport[]): void {
+    this.reports.unshift(...reports);
+  }
+
   /** The Stop hook's list of everything scheduled to wake this session. */
   setScheduled(crons: SessionCronSummary[]): void {
     const before = new Map(this.scheduled.map((s) => [s.id, s]));
@@ -273,9 +278,9 @@ export class BackgroundWork {
       return "Scheduled check-in";
     }
     // A monitor reports events while it keeps running.
-    const running = this.list().filter((t) => t.kind !== "scheduled");
-    return running.length === 1
-      ? `Update from “${running[0]!.label}”`
+    const [running, ...others] = this.tasks.values();
+    return running && !others.length
+      ? `Update from “${running.label}”`
       : "Background update";
   }
 
@@ -284,14 +289,17 @@ export class BackgroundWork {
     this.outcomes = [];
   }
 
-  /** The process is gone, and everything it ran with it. */
-  clear(): void {
-    if (!this.pending) return;
+  /** The process is gone, and everything it ran with it. Returns the reports
+   *  of jobs that did finish. */
+  clear(): JobReport[] {
+    const { reports } = this;
+    if (!this.pending) return reports;
     this.tasks.clear();
     this.scheduled = [];
     for (const job of this.jobs.values()) job.abort.abort();
     this.jobs.clear();
     this.reports = [];
     this.onChange([]);
+    return reports;
   }
 }

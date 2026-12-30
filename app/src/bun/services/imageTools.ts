@@ -73,7 +73,7 @@ export function buildGenerateImageTool(
     const by = `${IMAGE_SOURCE_LABELS[result.source]}${result.model ? ` (${result.model})` : ""}`;
     return {
       ok: true,
-      result: `Generated ${result.images.length} image(s) with ${by}. They are already shown in the chat — don't repeat file paths; one short sentence is enough.\n${formatImageMarker(result.images)}`,
+      result: `Generated ${result.images.length} image(s) with ${by}. They are already shown in the chat — don't repeat file paths; one short sentence is enough.`,
       images: result.images,
     };
   };
@@ -109,8 +109,10 @@ export function buildGenerateImageTool(
           ),
         };
       }
-      const { ok, result } = await make(req);
-      return { content: text(result), ...(ok ? {} : { isError: true }) };
+      const { ok, result, images } = await make(req);
+      return ok
+        ? { content: [...text(result), ...text(formatImageMarker(images))] }
+        : { content: text(result), isError: true };
     },
   );
 }

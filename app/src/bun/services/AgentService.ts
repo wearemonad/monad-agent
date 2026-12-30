@@ -256,10 +256,10 @@ type LiveSession = {
   session: AgentSession;
   /** Turn in flight (null = idle). Also the runId content events map to. */
   turnRunId: string | null;
-  /** The agent started this turn itself (see beginWake). */
+  /** No message of the user's started this turn (see beginWake). */
   wake: boolean;
-  /** The user message this turn answers; null until it is sent, and in a
-   *  wake. */
+  /** The message this turn answers: the user's, or Monad's own about a job.
+   *  Null until it is sent, and in a turn the CLI started. */
   promptId: UUID | null;
   /** That message's text, while its turn runs. */
   promptText: string | null;
@@ -270,9 +270,12 @@ type LiveSession = {
   /** Messages stopped while the CLI still had them queued: blocked when it
    *  gets to them. */
   withdrawn: string[];
-  /** Signed in again since this process started: it takes no more messages,
-   *  and closes once its background work is done. */
+  /** Signed in again since this process started: it takes no more of the
+   *  user's messages, and closes once its background work is done. */
   retiring: boolean;
+  /** Stop notes sent (see stopBackgroundTask) whose empty result may still
+   *  come. */
+  quietNotes: number;
   /** Sent while the agent was in a turn of its own, or before a stopped turn
    *  settled: runs right after it. */
   queued: { runId: string; start: () => void } | null;
@@ -683,6 +686,7 @@ export class AgentService {
       const label = s.work.stopJob(taskId);
       if (label) {
         // For the agent to know, not to answer.
+        s.quietNotes++;
         s.session.send({
           type: "user",
           uuid: randomUUID(),
@@ -712,6 +716,7 @@ export class AgentService {
   /** Close a deleted thread's (or workspace's) processes, and with them any
    *  background work: it must not come back to a thread that's gone. */
   closeSessions(target: { workspaceId: string; sessionId?: string }): void {
+    if (target.sessionId) this.untold.delete(target.sessionId);
     for (const s of [...this.live.values()]) {
       if (s.workspaceId !== target.workspaceId) continue;
       if (target.sessionId && (s.sessionId || s.resumeOf) !== target.sessionId)
@@ -721,6 +726,11 @@ export class AgentService {
       this.disposeLive(s.key);
     }
   }
+
+  /** Finished jobs whose session's process ended before the agent heard of
+   *  them, by session: told after its next turn, which also puts their images
+   *  in the transcript. */
+  private untold = new Map<string, JobReport[]>();
 
   /** Fake runs in flight (dev harness only). */
   private fakeRuns = new Map<string, FakeAgentSession>();
@@ -936,6 +946,7 @@ export class AgentService {
       ),
       withdrawn: [],
       retiring: false,
+      quietNotes: 0,
       queued: null,
       betweenTurns: [],
       lastRunId: "",
@@ -1093,7 +1104,12 @@ export class AgentService {
   ): Promise<void> {
     if (s.work.pending) {
       const labels = s.work.list().map((t) => t.label);
-      s.work.clear();
+      const told = s.work.clear();
+      if (error !== QUITTING && told.length && s.sessionId)
+        this.untold.set(s.sessionId, [
+          ...(this.untold.get(s.sessionId) ?? []),
+          ...told,
+        ]);
       // The user is waiting for something that won't come.
       if (error !== QUITTING && labels.length)
         this.oneShot.onWorkLost?.({ workspaceId: s.workspaceId, labels });
@@ -1238,7 +1254,9 @@ export class AgentService {
           break;
         }
         if (!runId) {
-          // An empty turn (the CLI folded a task's report into the next one).
+          // An empty turn (the CLI folded a task's report into the next one,
+          // or took a stop note).
+          if (s.quietNotes) s.quietNotes--;
           this.endLiveTurn(s);
           break;
         }
@@ -1345,6 +1363,11 @@ export class AgentService {
     if (s.retiring && !s.work.pending) this.disposeLive(s.key);
     else this.keepWarm(s);
     this.startQueued(s);
+    const untold = this.untold.get(s.sessionId);
+    if (untold && !s.session.closing) {
+      this.untold.delete(s.sessionId);
+      s.work.addReports(untold);
+    }
     this.reportJobs(s);
   }
 
@@ -1469,6 +1492,10 @@ export class AgentService {
       return true;
     }
     if (answered.length) return false;
+    if (s.quietNotes && msg.num_turns === 0 && !msg.is_error) {
+      s.quietNotes--;
+      return false;
+    }
     if (msg.origin?.kind === "task-notification") return false;
     // A check-in's result carries no origin; a failure may belong to anyone.
     return !s.echoesPromptIds || msg.is_error;

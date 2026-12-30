@@ -32,11 +32,11 @@
   <dd class="avoid">Avoid: run, exchange, request</dd>
 
   <dt>Background work</dt>
-  <dd>What an agent leaves going in a Thread after its Turn ends: a command, a subagent, or a check-in it scheduled for itself. It lives in the Session, so the Session stays up for it.</dd>
+  <dd>What an agent leaves going in a Thread after its Turn ends: a command, a subagent, an image being made, or a check-in it scheduled for itself. The Session stays up until it ends.</dd>
   <dd class="avoid">Avoid: background run (that is Monad's own ingest, scheduled job or meeting prep)</dd>
 
   <dt>Wake</dt>
-  <dd>A Turn the agent starts by itself because background work ended or a check-in came due.</dd>
+  <dd>A Turn no person started: background work ended or a check-in came due, and the agent follows up.</dd>
   <dd class="avoid">Avoid: callback, poll</dd>
 
   <dt>Session</dt>

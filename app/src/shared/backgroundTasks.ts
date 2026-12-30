@@ -1,3 +1,5 @@
+import { formatImageMarker, type GeneratedImage } from "./images";
+
 /** Work an agent left running when its reply ended. The chat shows it above
  *  the composer; when it ends the agent takes a turn of its own (a "wake"). */
 
@@ -44,14 +46,26 @@ export function labelFromSummary(summary: string): string {
 }
 
 /** What Monad tells the agent when work it ran for it ends. The CLI words its
- *  own tasks' ends the same way, so transcripts replay both alike. */
+ *  own tasks' ends the same way, so transcripts replay both alike. The texts
+ *  can quote a provider's error: without angle brackets they can't close a
+ *  tag or forge one. */
 export function taskNotification(n: {
   id: string;
   label: string;
   status: "completed" | "failed" | "stopped";
   result: string;
+  images?: GeneratedImage[];
 }): string {
-  return `<task-notification>\n<task-id>${n.id}</task-id>\n<status>${n.status}</status>\n<summary>${n.label}</summary>\n<result>${n.result}</result>\n</task-notification>`;
+  const plain = (text: string) => text.replace(/[<>]/g, "");
+  return [
+    "<task-notification>",
+    `<task-id>${n.id}</task-id>`,
+    `<status>${n.status}</status>`,
+    `<summary>${plain(n.label)}</summary>`,
+    `<result>${plain(n.result)}</result>`,
+    ...(n.images?.length ? [formatImageMarker(n.images)] : []),
+    "</task-notification>",
+  ].join("\n");
 }
 
 /** A saved transcript's task-notification message → the same line the live
