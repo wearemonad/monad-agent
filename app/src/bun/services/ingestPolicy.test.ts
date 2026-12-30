@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   fileToolPathsInsideWorkspace,
+  insideSessionScratch,
   isIngestSafeTool,
   isScheduledSafeTool,
 } from "./ingestPolicy";
@@ -484,6 +485,22 @@ describe("fileToolPathsInsideWorkspace", () => {
         WS,
       ),
     ).toBe(true);
+  });
+});
+
+describe("insideSessionScratch", () => {
+  const scratch = "/private/tmp/claude-501/-ws/s1/scratchpad";
+  test("is the session's own folder and nothing around it", () => {
+    expect(insideSessionScratch(`${scratch}/site/logo.png`, "s1")).toBe(true);
+    for (const p of [
+      "/private/tmp/logo.png",
+      "/private/tmp/claude-501/-ws/s2/scratchpad/logo.png",
+      `${scratch}/../../s2/scratchpad/logo.png`,
+      "/private/tmp/claude-501/-ws/s1/other/logo.png",
+      "/Users/alex/private/tmp/claude-501/-ws/s1/scratchpad/logo.png",
+    ])
+      expect(insideSessionScratch(p, "s1")).toBe(false);
+    expect(insideSessionScratch(`${scratch}/logo.png`, "")).toBe(false);
   });
 });
 

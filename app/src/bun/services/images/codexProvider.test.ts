@@ -32,14 +32,16 @@ const signedIn = (): CodexAuthStatus => ({ loggedIn: true, method: "ChatGPT" });
 /** A Codex turn whose image tool writes `files` for THREAD. */
 function turnThatDraws(...files: string[]) {
   const prompts: string[] = [];
-  const turn: CodexTurn = async (prompt) => {
+  const attached: string[][] = [];
+  const turn: CodexTurn = async (prompt, _signal, attachments) => {
     prompts.push(prompt);
+    attached.push(attachments);
     const dir = path.join(home, "generated_images", THREAD);
     fs.mkdirSync(dir, { recursive: true });
     for (const f of files) fs.writeFileSync(path.join(dir, f), PNG);
     return { threadId: THREAD, reply: "Done." };
   };
-  return { turn, prompts };
+  return { turn, prompts, attached };
 }
 
 const provider = (turn: CodexTurn, status: () => CodexAuthStatus = signedIn) =>
@@ -57,6 +59,18 @@ function failureOf<A>(exit: Exit.Exit<A, ImageFailure>): ImageFailure {
 }
 
 describe("Codex image provider", () => {
+  test("attaches reference images, and says what they are", async () => {
+    const { turn, prompts, attached } = turnThatDraws("ig_abc.png");
+    const generate = provider(turn).generate;
+    await Effect.runPromise(
+      generate({ prompt: "a card", references: ["/ws/logo.png"] }),
+    );
+    await Effect.runPromise(generate({ prompt: "a fox" }));
+    expect(attached).toEqual([["/ws/logo.png"], []]);
+    expect(prompts[0]).toContain("references");
+    expect(prompts[1]).not.toContain("references");
+  });
+
   test("returns the image Codex's image tool produced", async () => {
     const { turn, prompts } = turnThatDraws("ig_abc.png");
 

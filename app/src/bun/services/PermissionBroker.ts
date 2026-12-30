@@ -156,6 +156,11 @@ export function summarize(toolName: string, input: unknown): string {
       if (typeof i[k] === "string" && i[k]) return i[k] as string;
     return "";
   };
+  // The files an image tool would use, all of them: they are what the user is
+  // asked about, and a reference goes to the image provider.
+  for (const files of [i.reference_images, i.paths])
+    if (Array.isArray(files) && files.length)
+      return `${toolName}: ${redactSecrets(files.join("\n"))}`;
   // Never dump raw input values: this string is shown in permission cards AND
   // written verbatim to the workspace's shareable .monad/activity.jsonl, and
   // arbitrary tool inputs can carry credentials. Unknown-shaped inputs are

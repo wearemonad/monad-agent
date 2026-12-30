@@ -16,6 +16,7 @@ import {
   ImageRateLimited,
   type ImageFailure,
 } from "./ImageFailure";
+import { imageMime } from "./imageFiles";
 
 /** One way of turning a prompt into image files. */
 export interface ImageProvider {
@@ -23,6 +24,8 @@ export interface ImageProvider {
   readonly generate: (
     req: ImageRequest,
   ) => Effect.Effect<GeneratedImage[], ImageFailure>;
+  /** The model that answers `req`, when it isn't the one in Settings. */
+  readonly modelFor?: (req: ImageRequest) => string;
 }
 
 export type HttpProviderOptions = {
@@ -109,11 +112,34 @@ function fromDataUrl(url: string): DecodedImage | null {
   return { bytes: Buffer.from(m[2]!, "base64"), ext: extFor(m[1]) };
 }
 
+/** A reference image, as the vendors take it. */
+type Reference = {
+  mimeType: string;
+  /** Its bytes in base64. */
+  data: string;
+  /** The same as a `data:` URL. */
+  url: string;
+};
+
+function readReferences(req: ImageRequest): Reference[] {
+  return (req.references ?? []).map((file) => {
+    const bytes = fs.readFileSync(file);
+    const mimeType = imageMime(bytes);
+    if (!mimeType) throw new Error("it isn't an image");
+    const data = bytes.toString("base64");
+    return { mimeType, data, url: `data:${mimeType};base64,${data}` };
+  });
+}
+
 /** What one vendor's JSON API looks like; jsonImageProvider does the rest
  *  (HTTP, failure sorting, retries, saving). */
 type VendorSpec<Body> = {
   id: ImageProviderId;
-  request: (req: ImageRequest) => {
+  modelFor?: ImageProvider["modelFor"];
+  request: (
+    req: ImageRequest,
+    references: Reference[],
+  ) => {
     url: string;
     headers: Record<string, string>;
     body: unknown;
@@ -137,11 +163,24 @@ function jsonImageProvider<Body>(
   const provider = spec.id;
   return {
     id: provider,
+    ...(spec.modelFor ? { modelFor: spec.modelFor } : {}),
     generate: (req) =>
       withTransientRetry(
         Effect.tryPromise({
           try: async (signal) => {
-            const { url, headers, body } = spec.request(req);
+            let references: Reference[];
+            try {
+              references = readReferences(req);
+            } catch (e) {
+              throw new Failed(
+                new ImageProviderError({
+                  provider,
+                  detail: `A reference image couldn't be read: ${(e as Error).message}`,
+                  transient: false,
+                }),
+              );
+            }
+            const { url, headers, body } = spec.request(req, references);
             const res = await fetch(url, {
               method: "POST",
               signal,
@@ -221,19 +260,23 @@ function openaiHint(code: string | undefined): FailureHint | undefined {
   return undefined;
 }
 
-/** OpenAI's Images API (gpt-image models). */
+/** OpenAI's Images API (gpt-image models). References go to its edits
+ *  endpoint, which takes the same fields. */
 export function openaiImageProvider(opts: HttpProviderOptions): ImageProvider {
   return jsonImageProvider<OpenAIBody>(
     {
       id: "openai",
-      request: (req) => ({
-        url: "https://api.openai.com/v1/images/generations",
+      request: (req, references) => ({
+        url: `https://api.openai.com/v1/images/${references.length ? "edits" : "generations"}`,
         headers: { authorization: `Bearer ${opts.apiKey}` },
         body: {
           model: opts.model,
           prompt: req.prompt,
           size: OPENAI_SIZE[req.aspect ?? "square"],
           n: 1,
+          ...(references.length
+            ? { images: references.map((r) => ({ image_url: r.url })) }
+            : {}),
         },
       }),
       error: (body) => ({
@@ -284,11 +327,20 @@ export function geminiImageProvider(opts: HttpProviderOptions): ImageProvider {
   return jsonImageProvider<GeminiBody>(
     {
       id: "gemini",
-      request: (req) => ({
+      request: (req, references) => ({
         url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`,
         headers: { "x-goog-api-key": opts.apiKey },
         body: {
-          contents: [{ parts: [{ text: req.prompt }] }],
+          contents: [
+            {
+              parts: [
+                { text: req.prompt },
+                ...references.map(({ mimeType, data }) => ({
+                  inlineData: { mimeType, data },
+                })),
+              ],
+            },
+          ],
           generationConfig: {
             responseModalities: ["TEXT", "IMAGE"],
             imageConfig: { aspectRatio: GEMINI_ASPECT[req.aspect ?? "square"] },
@@ -352,19 +404,31 @@ function falError(body: FalBody | null): {
   return { detail };
 }
 
+/** fal has separate models for working from images, named `…/edit`. Used when
+ *  the one in Settings only takes text, as the default does. */
+const FAL_EDIT_MODEL = "fal-ai/flux-2/edit";
+
 /** fal.ai's synchronous endpoint — one key, many models (Flux, Recraft…).
  *  It answers with links to the images, fetched here before saving. */
 export function falImageProvider(opts: HttpProviderOptions): ImageProvider {
+  const modelFor = (req: ImageRequest) =>
+    req.references?.length && !opts.model.endsWith("/edit")
+      ? FAL_EDIT_MODEL
+      : opts.model;
   return jsonImageProvider<FalBody>(
     {
       id: "fal",
-      request: (req) => ({
-        url: `https://fal.run/${opts.model.split("/").map(encodeURIComponent).join("/")}`,
+      modelFor,
+      request: (req, references) => ({
+        url: `https://fal.run/${modelFor(req).split("/").map(encodeURIComponent).join("/")}`,
         headers: { authorization: `Key ${opts.apiKey}` },
         body: {
           prompt: req.prompt,
           image_size: FAL_SIZE[req.aspect ?? "square"],
           num_images: 1,
+          ...(references.length
+            ? { image_urls: references.map((r) => r.url) }
+            : {}),
         },
       }),
       error: falError,
@@ -413,7 +477,7 @@ export function openrouterImageProvider(
   return jsonImageProvider<OpenRouterBody>(
     {
       id: "openrouter",
-      request: (req) => ({
+      request: (req, references) => ({
         url: "https://openrouter.ai/api/v1/chat/completions",
         headers: {
           authorization: `Bearer ${opts.apiKey}`,
@@ -423,7 +487,20 @@ export function openrouterImageProvider(
         },
         body: {
           model: opts.model,
-          messages: [{ role: "user", content: req.prompt }],
+          messages: [
+            {
+              role: "user",
+              content: references.length
+                ? [
+                    { type: "text", text: req.prompt },
+                    ...references.map((r) => ({
+                      type: "image_url",
+                      image_url: { url: r.url },
+                    })),
+                  ]
+                : req.prompt,
+            },
+          ],
           modalities: ["image", "text"],
           image_config: {
             aspect_ratio: GEMINI_ASPECT[req.aspect ?? "square"],

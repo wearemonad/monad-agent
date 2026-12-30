@@ -15,11 +15,12 @@ import {
   ImageRateLimited,
 } from "./ImageFailure";
 
-/** One `codex exec` turn on a fresh thread. Resolves with the thread id and
- *  Codex's reply; `failure` is the turn's error message when it failed. */
+/** One `codex exec` turn on a fresh thread, with image files attached to the
+ *  prompt. Resolves with the thread id and Codex's reply; `failure` is the turn's error message when it failed. */
 export type CodexTurn = (
   prompt: string,
   signal: AbortSignal,
+  attachments: string[],
 ) => Promise<{ threadId: string; reply?: string; failure?: string }>;
 
 export type CodexImageOptions = {
@@ -46,6 +47,11 @@ export function codexImagePrompt(req: ImageRequest): string {
   return [
     "Generate exactly one image with your built-in image generation tool (image_gen).",
     "Do not write files, run commands, or edit anything — just generate the image, then reply with one short sentence.",
+    ...(req.references?.length
+      ? [
+          "The attached images are references: give them to the image tool, and use them as the image prompt says.",
+        ]
+      : []),
     `Aspect: ${ASPECT_WORDS[req.aspect ?? "square"]}.`,
     "",
     "Image prompt:",
@@ -127,7 +133,8 @@ export function codexImageProvider(opts: CodexImageOptions): ImageProvider {
         }
         const startedAt = Date.now();
         const turn = yield* Effect.tryPromise({
-          try: (signal) => opts.runTurn(codexImagePrompt(req), signal),
+          try: (signal) =>
+            opts.runTurn(codexImagePrompt(req), signal, req.references ?? []),
           // `codex exec` exiting non-zero surfaces as a throw carrying its
           // stderr — the same wording a failed turn reports.
           catch: (e) =>
@@ -201,7 +208,7 @@ export function sdkCodexTurn(deps: {
   /** $CODEX_HOME — its config.toml says which MCP servers to switch off. */
   home: string;
 }): CodexTurn {
-  return async (prompt, signal) => {
+  return async (prompt, signal, attachments) => {
     const {
       codexPathOverride,
       apiKey,
@@ -225,7 +232,13 @@ export function sdkCodexTurn(deps: {
       sandboxMode: "read-only",
       approvalPolicy: "never",
     });
-    const { events } = await thread.runStreamed(prompt, { signal });
+    const { events } = await thread.runStreamed(
+      [
+        { type: "text", text: prompt },
+        ...attachments.map((path) => ({ type: "local_image" as const, path })),
+      ],
+      { signal },
+    );
     let threadId = "";
     let reply = "";
     let failure: string | undefined;

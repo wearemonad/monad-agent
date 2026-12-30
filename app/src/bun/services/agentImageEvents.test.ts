@@ -12,12 +12,10 @@ let agent: AgentService;
 const normalize = (msg: unknown) =>
   (agent as any).normalize("run1", "sess1", msg, "/tmp");
 
-const toolUse = (id: string, input: unknown) => ({
+const toolUse = (id: string, input: unknown, tool = "generate_image") => ({
   type: "assistant",
   message: {
-    content: [
-      { type: "tool_use", id, name: "mcp__images__generate_image", input },
-    ],
+    content: [{ type: "tool_use", id, name: `mcp__images__${tool}`, input }],
   },
 });
 const toolResult = (id: string, content: unknown, isError = false) => ({
@@ -63,6 +61,20 @@ describe("normalize: generate_image", () => {
         name: "image-1.png",
       },
     ]);
+  });
+
+  test("images the agent made itself are shown the same way", () => {
+    normalize(toolUse("s1", { paths: ["a.png", "b.png"] }, "show_images"));
+    const images = [
+      { path: "/imgs/b2/a.png", name: "a.png" },
+      { path: "/imgs/b2/b.png", name: "b.png" },
+    ];
+    normalize(
+      toolResult("s1", [{ type: "text", text: formatImageMarker(images) }]),
+    );
+    expect(events).toEqual(
+      images.map((i) => ({ kind: "image", runId: "run1", ...i })),
+    );
   });
 
   test("an image that is still being made leaves no tool row: the strip shows it", () => {

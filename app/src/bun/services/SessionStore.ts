@@ -21,7 +21,7 @@ import {
 import { readArtifact } from "./artifactTools";
 import { wakeFromTranscript } from "../../shared/backgroundTasks";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
-import { GENERATE_IMAGE_TOOL, parseImageToolResult } from "../../shared/images";
+import { isImageTool, parseImageToolResult } from "../../shared/images";
 import {
   forgetCancelledCheckIns,
   forgetSessionKind,
@@ -370,7 +370,7 @@ export class SessionStore {
       // separate session) falls back to the current on-disk content.
       const contentById = new Map<string, string>();
       const kindById = new Map<string, { type: ArtifactType; title: string }>();
-      // Successful generate_image calls: their images arrive in the result.
+      // Successful image tool calls: their images arrive in the result.
       const imageToolUses = new Set<string>();
       /** toolUseId → its tool row, so each result finds its call in O(1)
        *  (replay stays linear in the transcript, not quadratic). */
@@ -425,10 +425,7 @@ export class SessionStore {
                 continue;
               }
             }
-            if (
-              block.name === GENERATE_IMAGE_TOOL &&
-              !erroredToolUse.has(block.id)
-            ) {
+            if (isImageTool(block.name) && !erroredToolUse.has(block.id)) {
               imageToolUses.add(block.id);
               continue;
             }

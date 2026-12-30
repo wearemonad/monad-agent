@@ -72,7 +72,8 @@ export class ImageGeneration extends Context.Service<
           }
           const provider = deps.makeProvider(choice.id, choice);
           const images = yield* provider.generate(req);
-          return { images, source: choice.id, model: choice.model };
+          const model = provider.modelFor?.(req) ?? choice.model;
+          return { images, source: choice.id, model };
         }).pipe(Effect.withSpan("ImageGeneration.generate")),
     });
   }

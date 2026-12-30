@@ -78,6 +78,7 @@ import {
   sdkCodexTurn,
 } from "./services/images/codexProvider";
 import { makeHttpImageProvider } from "./services/images/httpProviders";
+import { imageFiles } from "./services/images/imageFiles";
 import {
   chooseImageSource,
   ImageGeneration,
@@ -673,7 +674,11 @@ function buildMcpServers(
   // artifacts/), the inline email-draft card, and long-term memory recall.
   servers[ARTIFACTS_SERVER] = buildArtifactToolsServer(workspacePath);
   servers[EMAIL_SERVER] = buildEmailToolsServer();
-  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage, startJob);
+  servers[IMAGES_SERVER] = buildImageToolsServer(
+    generateImage,
+    imageFiles({ workspacePath, keepDir: monadImagesDir() }),
+    startJob,
+  );
   servers[MEMORY_SERVER] = buildMemoryToolsServer(workspacePath, {
     index: memoryIndex,
     sync: () => syncMemory(workspaceId, workspacePath),

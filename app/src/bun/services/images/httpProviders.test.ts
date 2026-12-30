@@ -389,3 +389,71 @@ describe("OpenRouter image provider", () => {
     expect(failure._tag).toBe("ImageQuotaExhausted");
   });
 });
+
+describe("reference images", () => {
+  const DATA_URL = `data:image/png;base64,${PNG_B64}`;
+  /** What `make`'s provider sends for a request with one reference. */
+  const sent = async (
+    make: typeof openaiImageProvider,
+    model: string,
+    reference?: string,
+  ) => {
+    const logo = path.join(outDir, "logo.png");
+    fs.writeFileSync(logo, PNG_BYTES);
+    const { fetch, calls } = scriptedFetch(json(400, {}));
+    const provider = make({ apiKey: "k", model, fetch, outDir });
+    const req = { prompt: "a card", references: [reference ?? logo] };
+    const exit = await run(provider.generate(req));
+    return {
+      url: calls[0]?.url,
+      body: calls[0] && JSON.parse(String(calls[0].init.body)),
+      model: provider.modelFor?.(req),
+      failure: failureOf(exit),
+    };
+  };
+
+  test("OpenAI: through the edits endpoint", async () => {
+    const { url, body } = await sent(openaiImageProvider, "gpt-image-2");
+    expect(url).toBe("https://api.openai.com/v1/images/edits");
+    expect(body).toMatchObject({
+      model: "gpt-image-2",
+      prompt: "a card",
+      images: [{ image_url: DATA_URL }],
+    });
+  });
+
+  test("Gemini: as inline parts after the prompt", async () => {
+    const { body } = await sent(geminiImageProvider, "gemini-x");
+    expect(body.contents[0].parts).toEqual([
+      { text: "a card" },
+      { inlineData: { mimeType: "image/png", data: PNG_B64 } },
+    ]);
+  });
+
+  test("OpenRouter: as image parts after the prompt", async () => {
+    const { body } = await sent(openrouterImageProvider, "google/x");
+    expect(body.messages[0].content).toEqual([
+      { type: "text", text: "a card" },
+      { type: "image_url", image_url: { url: DATA_URL } },
+    ]);
+  });
+
+  test("fal: a text-only model gives way to one that takes images, and says so", async () => {
+    const swapped = await sent(falImageProvider, "fal-ai/flux/schnell");
+    expect(swapped.url).toBe("https://fal.run/fal-ai/flux-2/edit");
+    expect(swapped.model).toBe("fal-ai/flux-2/edit");
+    expect(swapped.body.image_urls).toEqual([DATA_URL]);
+    const own = await sent(falImageProvider, "fal-ai/nano-banana/edit");
+    expect(own.url).toBe("https://fal.run/fal-ai/nano-banana/edit");
+  });
+
+  test("a reference that has gone fails without asking the provider", async () => {
+    const gone = await sent(
+      openaiImageProvider,
+      "gpt-image-2",
+      path.join(outDir, "gone.png"),
+    );
+    expect(gone.url).toBeUndefined();
+    expect(gone.failure).toMatchObject({ transient: false });
+  });
+});
