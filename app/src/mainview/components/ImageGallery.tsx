@@ -1,49 +1,131 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, ImageOff, Loader2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ImageOff,
+  Loader2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { api } from "../rpc";
 import { type ImageItem, useStore } from "../store";
 
+/** What became of the last download from a gallery. */
+type Downloaded = { note: string; reveal?: string };
+
 /** Images the agent made, together in one block: a lone one at reading size,
- *  several as a grid of thumbnails. A click opens the viewer. */
+ *  several as a grid of thumbnails. A click opens the viewer; the row below
+ *  downloads them, and each thumbnail can be downloaded on its own. */
 export function ImageGallery({ images }: { images: ImageItem[] }) {
   const alone = images.length === 1;
+  const [busy, setBusy] = useState(false);
+  const [downloaded, setDownloaded] = useState<Downloaded | null>(null);
+
+  const download = async (wanted: ImageItem[]) => {
+    setBusy(true);
+    setDownloaded(null);
+    try {
+      const { saved, error } = await api.downloadChatImages(
+        wanted.map((i) => i.path),
+      );
+      setDownloaded(
+        error
+          ? { note: error }
+          : { note: savedNote(saved.length, wanted.length), reveal: saved[0] },
+      );
+    } catch {
+      // request() has already told the user.
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div
-      className={cn(
-        "max-w-[min(90%,32rem)]",
-        alone && "w-fit",
-        !alone && "grid grid-cols-3 gap-2",
-        // Two and four make even rows of two, no wider than two thumbnails.
-        (images.length === 2 || images.length === 4) && "max-w-84 grid-cols-2",
-      )}
-    >
-      {images.map((image, i) => (
-        <button
-          type="button"
-          key={image.path}
-          className={cn(
-            "overflow-hidden rounded-xl border border-border bg-muted/40 transition-[border-color] duration-150 hover:border-brand/40",
-            !alone && "aspect-square",
-          )}
-          aria-label={
-            alone ? "View image" : `View image ${i + 1} of ${images.length}`
-          }
-          onClick={() => useStore.getState().openImages(images, i)}
+    <div className="flex flex-col items-start gap-1.5">
+      <div
+        className={cn(
+          "max-w-[min(90%,32rem)]",
+          alone && "w-fit",
+          !alone && "grid w-full grid-cols-3 gap-2",
+          // Two and four make even rows of two, no wider than two thumbnails.
+          (images.length === 2 || images.length === 4) &&
+            "max-w-84 grid-cols-2",
+        )}
+      >
+        {images.map((image, i) => (
+          <div key={image.path} className="group/image relative">
+            <button
+              type="button"
+              className={cn(
+                "block overflow-hidden rounded-xl border border-border bg-muted/40 transition-[border-color] duration-150 hover:border-brand/40",
+                !alone && "aspect-square w-full",
+              )}
+              aria-label={
+                alone ? "View image" : `View image ${i + 1} of ${images.length}`
+              }
+              onClick={() => useStore.getState().openImages(images, i)}
+            >
+              <ChatImage
+                image={image}
+                className={
+                  alone ? "max-h-[24rem] w-auto" : "size-full object-cover"
+                }
+                placeholderClassName={alone ? "size-64" : "size-full"}
+              />
+            </button>
+            {!alone && (
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                className="absolute top-2 right-2 opacity-0 shadow-sm transition-opacity group-hover/image:opacity-100 focus-visible:opacity-100"
+                aria-label={`Download image ${i + 1} of ${images.length}`}
+                title="Download"
+                disabled={busy}
+                onClick={() => void download([image])}
+              >
+                <Download />
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="flex max-w-full flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <Button
+          variant="ghost"
+          size="sm"
+          // The icon, not the padding, lines up with the images' edge.
+          className="-ml-1.5"
+          disabled={busy}
+          onClick={() => void download(images)}
         >
-          <ChatImage
-            image={image}
-            className={
-              alone ? "max-h-[24rem] w-auto" : "size-full object-cover"
-            }
-            placeholderClassName={alone ? "size-64" : "size-full"}
-          />
-        </button>
-      ))}
+          <Download data-icon="inline-start" />
+          {alone ? "Download" : "Download all"}
+        </Button>
+        <span role="status">{downloaded?.note}</span>
+        {downloaded?.reveal && (
+          <Button
+            variant="link"
+            size="xs"
+            className="px-0"
+            onClick={() => void api.revealDownload(downloaded.reveal!)}
+          >
+            Show in Finder
+          </Button>
+        )}
+      </div>
     </div>
   );
+}
+
+/** "Saved to Downloads", owning up to images that were gone from disk. */
+function savedNote(saved: number, wanted: number): string {
+  if (saved < wanted)
+    return `Saved ${saved} of ${wanted} to Downloads; the rest are no longer available`;
+  return saved === 1
+    ? "Saved to Downloads"
+    : `Saved ${saved} images to Downloads`;
 }
 
 /** One generated image, loaded from the loopback server; if that fails, once

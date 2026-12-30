@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { servableImagePath } from "./chatImages";
+import { copyImagesTo, servableImagePath } from "./chatImages";
 
 // The webview names an image by path; only images in a batch folder of a
 // generated-images root may be read back — never an arbitrary file.
@@ -78,5 +78,36 @@ describe("servableImagePath", () => {
     const file = put(path.join(codexRoot, "thread-1", "ig_1.png"));
     fs.rmSync(monadRoot, { recursive: true });
     expect(servableImagePath(file, roots())).toBe(file);
+  });
+});
+
+describe("copyImagesTo", () => {
+  const now = new Date("2026-12-30T10:20:30Z");
+
+  test("copies a set side by side, each with its own name and type", () => {
+    const a = put(path.join(monadRoot, "batch-1", "image-1.png"), "a");
+    const b = put(path.join(monadRoot, "batch-2", "image-1.png"), "b");
+    const c = put(path.join(monadRoot, "batch-3", "image-1.jpg"), "c");
+    const saved = copyImagesTo([a, b, c], path.join(tmp, "Downloads"), now);
+    expect(saved.map((p) => path.basename(p))).toEqual([
+      "monad-image-2026-12-30-10-20-30.png",
+      "monad-image-2026-12-30-10-20-30-2.png",
+      "monad-image-2026-12-30-10-20-30.jpg",
+    ]);
+    expect(saved.map((p) => fs.readFileSync(p, "utf8"))).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  test("never replaces a file that is already there", () => {
+    const image = put(path.join(monadRoot, "batch-1", "image-1.png"), "new");
+    const folder = path.join(tmp, "Downloads");
+    const [first] = copyImagesTo([image], folder, now);
+    fs.writeFileSync(first!, "edited by the user");
+    const [second] = copyImagesTo([image], folder, now);
+    expect(second).not.toBe(first);
+    expect(fs.readFileSync(first!, "utf8")).toBe("edited by the user");
   });
 });

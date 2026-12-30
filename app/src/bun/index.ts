@@ -61,6 +61,7 @@ import { ARTIFACTS_SERVER } from "../shared/artifacts";
 import { buildEmailToolsServer } from "./services/emailTools";
 import {
   CHAT_IMAGE_TYPES,
+  copyImagesTo,
   monadImagesDir,
   servableImagePath,
 } from "./services/chatImages";
@@ -1404,6 +1405,8 @@ function generatedImagePath(file: string): string | null {
     monadImagesDir(),
   ]);
 }
+
+const downloadsDir = () => path.join(os.homedir(), "Downloads");
 
 /** Loopback server for generated images — started on first use. */
 let imageServer: ChatImageServer | null = null;
@@ -3104,7 +3107,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         if (!real) return { error: "Image not found." };
         const [folder] = (
           await Utils.openFileDialog({
-            startingFolder: path.join(os.homedir(), "Downloads"),
+            startingFolder: downloadsDir(),
             canChooseFiles: false,
             canChooseDirectory: true,
             allowsMultipleSelection: false,
@@ -3112,21 +3115,39 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         ).filter(Boolean);
         if (!folder) return {};
         try {
-          const ext = path.extname(real);
-          const stamp = new Date()
-            .toISOString()
-            .slice(0, 19)
-            .replace(/[:T]/g, "-");
-          let target = path.join(folder, `monad-image-${stamp}${ext}`);
-          for (let n = 2; fs.existsSync(target); n++) {
-            target = path.join(folder, `monad-image-${stamp}-${n}${ext}`);
-          }
-          fs.copyFileSync(real, target);
-          Utils.showItemInFolder(target);
+          const [target] = copyImagesTo([real], folder);
+          Utils.showItemInFolder(target!);
           return { savedPath: target };
         } catch (e) {
           return { error: String((e as Error).message ?? e) };
         }
+      },
+      downloadChatImages: ({ paths }) => {
+        const found = paths
+          .map(generatedImagePath)
+          .filter((p): p is string => p !== null);
+        if (found.length === 0) return { saved: [], error: "Image not found." };
+        try {
+          return { saved: copyImagesTo(found, downloadsDir()) };
+        } catch (e) {
+          // macOS asks once whether Monad may use Downloads; this is a "no".
+          const refused = ["EPERM", "EACCES"].includes(
+            (e as NodeJS.ErrnoException).code ?? "",
+          );
+          return {
+            saved: [],
+            error: refused
+              ? "Monad isn't allowed to use your Downloads folder. Turn it on in System Settings → Privacy & Security → Files & Folders."
+              : String((e as Error).message ?? e),
+          };
+        }
+      },
+      revealDownload: ({ path: file }) => {
+        // The path comes from the webview: only something in Downloads.
+        if (path.dirname(file) !== downloadsDir() || !fs.existsSync(file))
+          return { ok: false };
+        Utils.showItemInFolder(file);
+        return { ok: true };
       },
       pickChatFiles: async ({ max }) => {
         const paths = (

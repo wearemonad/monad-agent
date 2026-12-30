@@ -622,6 +622,12 @@ export const api = {
   async saveChatImage(path: string) {
     return request("saveChatImage", { path });
   },
+  async downloadChatImages(paths: string[]) {
+    return request("downloadChatImages", { paths });
+  },
+  async revealDownload(path: string) {
+    return request("revealDownload", { path });
+  },
   /** Native multi-select file chooser; resolves empty on cancel. */
   async pickChatFiles(max: number) {
     return request("pickChatFiles", { max });

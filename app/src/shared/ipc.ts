@@ -1077,6 +1077,14 @@ export type MonadRPC = {
         params: { path: string };
         response: { savedPath?: string; error?: string };
       };
+      /** Copy generated images straight into Downloads, without a dialog.
+       *  `saved` has the copies' paths; images gone from disk are left out. */
+      downloadChatImages: {
+        params: { paths: string[] };
+        response: { saved: string[]; error?: string };
+      };
+      /** Show a downloaded image in Finder. */
+      revealDownload: { params: { path: string }; response: { ok: boolean } };
       /** Native file chooser for the composer's + button (the webview has
        *  no file-input support). Any file type; picked files are copied into
        *  the workspace's attachments like pasted ones, at most `max` taken.
