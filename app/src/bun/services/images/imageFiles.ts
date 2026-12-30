@@ -4,18 +4,23 @@ import * as path from "node:path";
 import type { GeneratedImage } from "../../../shared/images";
 import { CHAT_IMAGE_TYPES } from "../chatImages";
 
-/** The image files an agent may hand to its image tools. */
+/** The image files an agent hands to its image tools. Which files it may name
+ *  is settled before a tool runs (ingestPolicy); here each is read once,
+ *  checked, and copied, so what was checked is what gets used. Failures are
+ *  sentences the agent can act on. */
 export interface ImageFiles {
-  /** The real path of an image the agent named (workspace-relative or
-   *  absolute). Throws a sentence the agent can act on. */
-  resolve(file: string): string;
-  /** The same for images a provider is given to work from, within what every
-   *  provider takes. */
-  references(files: string[]): string[];
-  /** Copy resolved images into Monad's own store, where the chat can show
-   *  them, and keep showing them after the originals change or go. */
+  /** Private copies for an image provider to work from. Their names are
+   *  ours: Codex takes `--image a,b` as two files. */
+  references(files: string[]): { paths: string[]; release: () => void };
+  /** Copies in Monad's own store, where the chat can show them, and keep
+   *  showing them after the originals change or go. */
   keep(files: string[]): GeneratedImage[];
 }
+
+/** All of a request's references together: Gemini's 20 MB per request, less
+ *  what base64 adds. */
+const MAX_REFERENCE_BYTES = 14 * 1024 * 1024;
+const MAX_SHOWN_BYTES = 50 * 1024 * 1024;
 
 /** What an image file really is, by its first bytes (extensions lie, and the
  *  providers reject a mislabelled one). */
@@ -29,97 +34,93 @@ export function imageMime(bytes: Uint8Array): string | null {
   return null;
 }
 
-function firstBytes(file: string): Uint8Array {
-  const fd = fs.openSync(file, "r");
+/** `image/jpeg` → `.jpeg` */
+const extOf = (mime: string) => `.${mime.split("/")[1]}`;
+
+function readImage(
+  file: string,
+  workspacePath: string,
+  maxBytes: number,
+): { bytes: Buffer; mime: string } {
+  let fd: number;
   try {
-    const buf = Buffer.alloc(12);
-    return buf.subarray(0, fs.readSync(fd, buf, 0, 12, 0));
+    fd = fs.openSync(
+      path.resolve(workspacePath, file),
+      // Non-blocking, or a named pipe would hang the app here.
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+    );
+  } catch {
+    throw new Error(`There is no file at ${file} that can be read.`);
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${file} isn't a file.`);
+    if (stat.size > maxBytes)
+      throw new Error(
+        `${file} is too big. Scale it down first, then use the smaller copy.`,
+      );
+    const bytes = fs.readFileSync(fd);
+    const mime = imageMime(bytes);
+    if (!mime)
+      throw new Error(
+        `${file} isn't a PNG, JPEG, WebP or GIF image. Convert it to PNG first (an SVG too), then use that.`,
+      );
+    return { bytes, mime };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** All of a request's references together: Gemini's 20 MB per request, less
- *  what base64 adds. */
-const MAX_REFERENCE_BYTES = 14 * 1024 * 1024;
-
-const realOrNull = (p: string): string | null => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return null;
-  }
-};
-
-/** Images in the workspace, in a temp folder (where agents download and
- *  render things) or already generated. The image tools run without asking,
- *  and a reference goes to the image provider, so they must not reach into
- *  the rest of the disk. */
 export function imageFiles(opts: {
   workspacePath: string;
-  /** Folders of generated images (Codex's and Monad's). */
-  generatedDirs: string[];
-  /** Where `keep` copies to: one of `generatedDirs`. */
+  /** Monad's store of generated images. */
   keepDir: string;
-  tempDirs?: string[];
 }): ImageFiles {
-  const allowed = [
-    opts.workspacePath,
-    ...opts.generatedDirs,
-    ...(opts.tempDirs ?? [os.tmpdir(), "/tmp"]),
-  ];
-  const resolve = (file: string) => {
-    const real = realOrNull(path.resolve(opts.workspacePath, file));
-    if (!real || !fs.statSync(real).isFile())
-      throw new Error(`There is no file at ${file}.`);
-    const inside = allowed.some((dir) => {
-      const root = realOrNull(dir);
-      return !!root && real.startsWith(root + path.sep);
-    });
-    if (!inside)
-      throw new Error(
-        `${file} is outside this workspace. Copy it into the workspace first, then use the copy.`,
-      );
-    if (!imageMime(firstBytes(real)))
-      throw new Error(
-        `${file} isn't a PNG, JPEG, WebP or GIF image. Convert it to PNG first (an SVG too), then use that.`,
-      );
-    return real;
-  };
   return {
-    resolve,
     references(files) {
-      const real = files.map(resolve);
-      const gif = real.findIndex(
-        (f) => imageMime(firstBytes(f)) === "image/gif",
-      );
-      if (gif >= 0)
-        throw new Error(
-          `${files[gif]} is a GIF, which image models don't take. Convert it to PNG first, then use that.`,
-        );
-      const bytes = real.reduce((sum, f) => sum + fs.statSync(f).size, 0);
-      if (bytes > MAX_REFERENCE_BYTES)
-        throw new Error(
-          "The reference images are over 14 MB together. Scale them down first, then use the smaller copies.",
-        );
-      return real;
+      if (files.length === 0) return { paths: [], release: () => {} };
+      let left = MAX_REFERENCE_BYTES;
+      const images = files.map((file) => {
+        const image = readImage(file, opts.workspacePath, MAX_REFERENCE_BYTES);
+        if (image.mime === "image/gif")
+          throw new Error(
+            `${file} is a GIF, which image models don't take. Convert it to PNG first, then use that.`,
+          );
+        left -= image.bytes.length;
+        if (left < 0)
+          throw new Error(
+            "The reference images are over 14 MB together. Scale them down first, then use the smaller copies.",
+          );
+        return image;
+      });
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monad-references-"));
+      return {
+        paths: images.map(({ bytes, mime }, i) => {
+          const copy = path.join(dir, `reference-${i + 1}${extOf(mime)}`);
+          fs.writeFileSync(copy, bytes);
+          return copy;
+        }),
+        release: () => fs.rmSync(dir, { recursive: true, force: true }),
+      };
     },
     keep(files) {
+      const images = files.map((file) => ({
+        file,
+        ...readImage(file, opts.workspacePath, MAX_SHOWN_BYTES),
+      }));
       const dir = path.join(opts.keepDir, crypto.randomUUID());
       fs.mkdirSync(dir, { recursive: true });
-      return files.map((file, i) => {
-        // The chat goes by extension, so one it doesn't know is put right.
+      return images.map(({ file, bytes, mime }, i) => {
+        // The chat goes by extension, so a wrong or missing one is put right.
         const ext = path.extname(file);
-        const known = CHAT_IMAGE_TYPES[ext.slice(1).toLowerCase()];
-        const real = imageMime(firstBytes(file))!.split("/")[1]!;
-        const base = path.basename(file, ext);
-        const name = `${base}${known ? ext : `.${real}`}`;
-        const free = fs.existsSync(path.join(dir, name))
-          ? `${i + 1}-${name}`
-          : name;
-        const target = path.join(dir, free);
-        fs.copyFileSync(file, target);
-        return { path: target, name: free };
+        const right = CHAT_IMAGE_TYPES[ext.slice(1).toLowerCase()] === mime;
+        const named = path.basename(file, ext) + (right ? ext : extOf(mime));
+        const name = fs.existsSync(path.join(dir, named))
+          ? `${i + 1}-${named}`
+          : named;
+        const target = path.join(dir, name);
+        fs.writeFileSync(target, bytes);
+        return { path: target, name };
       });
     },
   };

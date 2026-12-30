@@ -33,6 +33,7 @@ import { artifactOpFromToolName } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
 import {
+  type GeneratedImage,
   isImageTool,
   imageStarted,
   parseImageToolResult,
@@ -146,6 +147,7 @@ export function backgroundToolDecision(
   workspacePath: string,
   isAlwaysAllowed: (toolName: string) => boolean,
   safeTools?: (toolName: string, input: Record<string, unknown>) => boolean,
+  isShownImage?: (image: string) => boolean,
 ): "background-safe" | "auto-allowed" | "deny" {
   if (NEVER_IN_BACKGROUND_TOOLS.has(toolName)) return "deny";
   if (safeTools) {
@@ -160,7 +162,7 @@ export function backgroundToolDecision(
   if (BACKGROUND_SAFE_TOOLS.has(toolName)) return "background-safe";
   if (
     isAlwaysAllowed(toolName) &&
-    fileToolPathsInsideWorkspace(toolName, input, workspacePath)
+    fileToolPathsInsideWorkspace(toolName, input, workspacePath, isShownImage)
   ) {
     return "auto-allowed";
   }
@@ -349,6 +351,9 @@ export class AgentService {
     string,
     { runId: string; draft: EmailDraftData; name: string; inputSummary: string }
   >();
+  /** Workspace path → the images its chats have shown since launch: the agent
+   *  may work from those again without asking, wherever they are kept. */
+  private shownImages = new Map<string, Set<string>>();
   /** And for the image tools → the images, shown inline in the chat. */
   private pendingImages = new Map<
     string,
@@ -1399,6 +1404,19 @@ export class AgentService {
       });
   }
 
+  private showImages(
+    workspacePath: string,
+    runId: string,
+    images: GeneratedImage[],
+  ): void {
+    const shown = this.shownImages.get(workspacePath) ?? new Set();
+    this.shownImages.set(workspacePath, shown);
+    for (const image of images) {
+      shown.add(image.path);
+      this.emit({ kind: "image", runId, ...image });
+    }
+  }
+
   /** Between turns, tell the agent about the jobs that ended: a turn of its
    *  own, with everything they made. Until then the chat shows nothing: jobs
    *  ending one by one would keep dropping into whatever is being said. */
@@ -1411,8 +1429,11 @@ export class AgentService {
       s,
       outcomesLine(reports.map((r) => ({ label: r.label, status: status(r) }))),
     );
-    for (const image of reports.flatMap((r) => r.images))
-      this.emit({ kind: "image", runId, ...image });
+    this.showImages(
+      s.workspacePath,
+      runId,
+      reports.flatMap((r) => r.images),
+    );
     this.sendPrompt(
       s,
       reports
@@ -1668,6 +1689,8 @@ export class AgentService {
       const log = (kind: string, detail: string) =>
         this.logActivity(opts.workspacePath, { kind, detail, runId });
       const summary = summarize(toolName, input);
+      const isShownImage = (image: string) =>
+        !!this.shownImages.get(opts.workspacePath)?.has(image);
       // A switched-off skill is off for every path into the run —
       // the system prompt asks the agent not to use it, this makes
       // sure it can't anyway (interactive and background alike).
@@ -1686,6 +1709,7 @@ export class AgentService {
           opts.workspacePath,
           (t) => this.isAlwaysAllowed(opts.workspaceId, t),
           opts.safeTools,
+          isShownImage,
         );
         if (decision !== "deny") {
           log("tool", `${toolName} · ${summary} · ${decision}`);
@@ -1699,7 +1723,9 @@ export class AgentService {
           message:
             opts.safeTools && isIngestGovernedTool(toolName)
               ? backgroundPolicyHint(toolName)
-              : `${toolName} is not in this workspace's always-allow list; background runs cannot ask for permission. Continue without it.`,
+              : isImageTool(toolName)
+                ? "Background runs can only use image files inside the workspace. Retry with one that is, or without."
+                : `${toolName} is not in this workspace's always-allow list; background runs cannot ask for permission. Continue without it.`,
         };
       }
       // Interactive: always-allow is honored only when every path input
@@ -1710,6 +1736,7 @@ export class AgentService {
         toolName,
         input,
         opts.workspacePath,
+        isShownImage,
       );
       const isGranted = () =>
         canAlwaysAllow && this.isAlwaysAllowed(opts.workspaceId, toolName);
@@ -2157,9 +2184,7 @@ export class AgentService {
                 ? []
                 : parseImageToolResult(block.content);
               if (images.length > 0) {
-                for (const img of images) {
-                  this.emit({ kind: "image", runId, ...img });
-                }
+                this.showImages(workspacePath, runId, images);
                 continue;
               }
               if (!block.is_error && imageStarted(block.content)) continue;

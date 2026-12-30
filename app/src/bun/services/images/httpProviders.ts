@@ -124,7 +124,8 @@ type Reference = {
 function readReferences(req: ImageRequest): Reference[] {
   return (req.references ?? []).map((file) => {
     const bytes = fs.readFileSync(file);
-    const mimeType = imageMime(bytes) ?? "image/png";
+    const mimeType = imageMime(bytes);
+    if (!mimeType) throw new Error("it isn't an image");
     const data = bytes.toString("base64");
     return { mimeType, data, url: `data:${mimeType};base64,${data}` };
   });

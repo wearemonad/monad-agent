@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import * as path from "node:path";
 import { imageStarted, parseImageToolResult } from "../../shared/images";
 import type { StartJob } from "./BackgroundWork";
 import type { ImageFiles } from "./images/imageFiles";
@@ -14,15 +13,25 @@ import {
 // reads back.
 
 /** Files that are all fine, except one named "missing.png". */
+const check = (all: string[]) => {
+  if (all.includes("missing.png"))
+    throw new Error("There is no file at missing.png.");
+};
+let released = 0;
 const files: ImageFiles = {
-  resolve: (file) => {
-    if (file === "missing.png")
-      throw new Error("There is no file at missing.png.");
-    return `/ws/${file}`;
+  references: (all) => {
+    check(all);
+    return {
+      paths: all.map((f) => `/private/${f}`),
+      release: () => {
+        released++;
+      },
+    };
   },
-  references: (all) => all.map(files.resolve),
-  keep: (all) =>
-    all.map((p) => ({ path: `/kept${p}`, name: path.basename(p) })),
+  keep: (all) => {
+    check(all);
+    return all.map((p) => ({ path: `/kept/${p}`, name: p }));
+  },
 };
 
 const call = (generate: GenerateImage, input: Record<string, unknown>) =>
@@ -114,14 +123,18 @@ describe("generate_image", () => {
     expect(text).toContain("Your Codex sign-in has expired.");
   });
 
-  test("reference images reach the provider as real files", async () => {
+  test("reference images reach the provider as private copies, gone once it is done", async () => {
     const asked: unknown[] = [];
     const generate: GenerateImage = async (req) => {
       asked.push(req);
+      expect(released).toBe(0);
       return { ok: true, images: [], source: "codex" };
     };
+    released = 0;
     await call(generate, { prompt: "a card", reference_images: ["logo.png"] });
-    expect(asked).toEqual([{ prompt: "a card", references: ["/ws/logo.png"] }]);
+    expect(asked).toEqual([
+      { prompt: "a card", references: ["/private/logo.png"] },
+    ]);
   });
 
   test("a reference that can't be used is said at once, with no image started", async () => {
@@ -147,8 +160,8 @@ describe("show_images", () => {
     const result = await show(["v1.png", "v2.png"]);
     expect(result.isError).toBeFalsy();
     expect(parseImageToolResult(result.content)).toEqual([
-      { path: "/kept/ws/v1.png", name: "v1.png" },
-      { path: "/kept/ws/v2.png", name: "v2.png" },
+      { path: "/kept/v1.png", name: "v1.png" },
+      { path: "/kept/v2.png", name: "v2.png" },
     ]);
   });
 

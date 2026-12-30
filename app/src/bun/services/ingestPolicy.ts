@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { GENERATE_IMAGE_TOOL, SHOW_IMAGES_TOOL } from "../../shared/images";
 
 /** Which tools a background ingest run may use without a permission dialog.
  *
@@ -20,6 +21,14 @@ const FILE_TOOL_PATH_KEYS: Record<string, string[]> = {
   Edit: ["file_path"],
   Glob: ["path"],
   Grep: ["path"],
+};
+
+/** Image tools take lists of paths, and a reference image is sent to the image
+ *  provider. Not policy-governed like the file tools (they write nothing in
+ *  the workspace), but held to the same always-allow scope. */
+const IMAGE_TOOL_PATH_KEYS: Record<string, string> = {
+  [GENERATE_IMAGE_TOOL]: "reference_images",
+  [SHOW_IMAGES_TOOL]: "paths",
 };
 
 const WRITE_TOOLS = new Set(["Write", "Edit"]);
@@ -127,12 +136,27 @@ export function isScheduledSafeTool(
 /** For always-allowed tools in agent runs: true when every path input stays
  *  inside the workspace (or the tool carries no path inputs at all). Used to
  *  path-scope the name-only always-allow list — "Read is auto-allowed" must
- *  mean "read this workspace", not "read any file on the machine". */
+ *  mean "read this workspace", not "read any file on the machine".
+ *  `isShown`: images the workspace's chats already show may be used again
+ *  wherever they are kept. */
 export function fileToolPathsInsideWorkspace(
   toolName: string,
   input: Record<string, unknown>,
   workspacePath: string,
+  isShown: (image: string) => boolean = () => false,
 ): boolean {
+  const imageKey = IMAGE_TOOL_PATH_KEYS[toolName];
+  if (imageKey) {
+    const images = input[imageKey] ?? [];
+    return (
+      Array.isArray(images) &&
+      images.every(
+        (p) =>
+          typeof p === "string" &&
+          (isShown(p) || insideWorkspace(p, workspacePath)),
+      )
+    );
+  }
   const pathKeys = FILE_TOOL_PATH_KEYS[toolName];
   if (!pathKeys) return true;
   for (const key of pathKeys) {

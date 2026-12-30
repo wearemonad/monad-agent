@@ -676,11 +676,7 @@ function buildMcpServers(
   servers[EMAIL_SERVER] = buildEmailToolsServer();
   servers[IMAGES_SERVER] = buildImageToolsServer(
     generateImage,
-    imageFiles({
-      workspacePath,
-      generatedDirs: generatedImageDirs(),
-      keepDir: monadImagesDir(),
-    }),
+    imageFiles({ workspacePath, keepDir: monadImagesDir() }),
     startJob,
   );
   servers[MEMORY_SERVER] = buildMemoryToolsServer(workspacePath, {
@@ -1406,14 +1402,13 @@ function briefingPrompts(ws: Pick<WorkspaceInfo, "jobs">): string[] {
 const MAX_CHAT_PREVIEW_BYTES = 8 * 1024 * 1024;
 const MAX_CHAT_FILE_BYTES = 50 * 1024 * 1024;
 
-/** Where generated images live: Codex's folder, and Monad's own. */
-function generatedImageDirs(): string[] {
-  return [path.join(codexHome(), "generated_images"), monadImagesDir()];
-}
-
-/** The real path of a generated image the webview asked for, or null. */
+/** The real path of a generated image the webview asked for, or null:
+ *  Codex's generated_images or Monad's own (API-key image providers). */
 function generatedImagePath(file: string): string | null {
-  return servableImagePath(file, generatedImageDirs());
+  return servableImagePath(file, [
+    path.join(codexHome(), "generated_images"),
+    monadImagesDir(),
+  ]);
 }
 
 const downloadsDir = () => path.join(os.homedir(), "Downloads");

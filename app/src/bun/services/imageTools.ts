@@ -72,9 +72,10 @@ export function buildGenerateImageTool(
 ) {
   const make = async (
     req: ImageRequest,
+    done: () => void,
     signal?: AbortSignal,
   ): Promise<JobResult> => {
-    const result = await generate(req, signal);
+    const result = await generate(req, signal).finally(done);
     if (!result.ok) {
       return {
         ok: false,
@@ -111,11 +112,11 @@ export function buildGenerateImageTool(
         .max(MAX_REFERENCES)
         .optional()
         .describe(
-          "Paths of image files to work from: a logo to include, a photo, a style to match, an earlier version to change. PNG, JPEG or WebP, in the workspace or a temp folder. Say in the prompt what each one is for.",
+          "Paths of image files to work from: a logo to include, a photo, a style to match, an earlier version to change. PNG, JPEG or WebP. Say in the prompt what each one is for. Files outside the workspace need the user's OK each time, so download or render into the workspace; images already shown in the chat are fine.",
         ),
     },
     async ({ prompt, title, aspect, reference_images }) => {
-      let references: string[];
+      let references: ReturnType<ImageFiles["references"]>;
       try {
         references = files.references(reference_images ?? []);
       } catch (e) {
@@ -124,12 +125,12 @@ export function buildGenerateImageTool(
       const req = {
         prompt,
         ...(aspect ? { aspect } : {}),
-        ...(references.length ? { references } : {}),
+        ...(references.paths.length ? { references: references.paths } : {}),
       };
       if (startJob) {
         startJob({
           label: imageLabel(title || prompt),
-          run: (signal) => make(req, signal),
+          run: (signal) => make(req, references.release, signal),
         });
         return {
           content: text(
@@ -137,7 +138,7 @@ export function buildGenerateImageTool(
           ),
         };
       }
-      const { ok, result, images } = await make(req);
+      const { ok, result, images } = await make(req, references.release);
       return ok
         ? { content: [...text(result), ...text(formatImageMarker(images))] }
         : { content: text(result), isError: true };
@@ -157,12 +158,12 @@ export function buildShowImagesTool(files: ImageFiles) {
         .min(1)
         .max(12)
         .describe(
-          "Image files (PNG, JPEG, WebP or GIF), in the workspace or a temp folder",
+          "Image files (PNG, JPEG, WebP or GIF). Ones outside the workspace need the user's OK each time",
         ),
     },
     async ({ paths }) => {
       try {
-        const images = files.keep(paths.map(files.resolve));
+        const images = files.keep(paths);
         return {
           content: [
             ...text(

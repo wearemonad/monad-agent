@@ -46,15 +46,15 @@ export const DEFAULT_IMAGE_MODELS: Record<ImageProviderId, string> = {
 
 /** MCP server name — the tool surfaces as mcp__images__generate_image. */
 export const IMAGES_SERVER = "images";
-const GENERATE_IMAGE_TOOL = `mcp__${IMAGES_SERVER}__generate_image`;
+export const GENERATE_IMAGE_TOOL = `mcp__${IMAGES_SERVER}__generate_image`;
 /** Puts images the agent made some other way (rendered, edited) in the chat. */
-const SHOW_IMAGES_TOOL = `mcp__${IMAGES_SERVER}__show_images`;
+export const SHOW_IMAGES_TOOL = `mcp__${IMAGES_SERVER}__show_images`;
 /** A tool whose successful result is images in the chat, not a tool row. */
 export const isImageTool = (name: string): boolean =>
   name === GENERATE_IMAGE_TOOL || name === SHOW_IMAGES_TOOL;
 /** Auto-approved: they only make and show pictures; nothing leaves the
- *  machine but the prompt and its reference images (see imageFiles for which
- *  files those can be), to the image model the user configured. */
+ *  machine but the prompt and its reference images, to the image model the
+ *  user configured. Files outside the workspace still ask (ingestPolicy). */
 export const IMAGES_ALLOW_RULE = `mcp__${IMAGES_SERVER}__*`;
 
 const IMAGES_TAG = /<monad-images>([\s\S]*?)<\/monad-images>/;
