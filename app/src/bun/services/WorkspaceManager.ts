@@ -76,6 +76,11 @@ type Entry = {
  *  artifact tools (which only write inside the workspace's artifacts/), and
  *  the email card tool (pure presentation — sending is a human click), and
  *  generate_image (only makes a picture, shown in the chat). */
+/** Tools a `prefix*` rule doesn't cover: they reach people outside (calendar
+ *  invitations are emailed at once), so the user must have allowed this very
+ *  tool — "every Google tool" isn't a yes to sending invitations. */
+const EXACT_RULE_ONLY = new Set(["mcp__google__calendar_create_event"]);
+
 const DEFAULT_ALWAYS_ALLOW = [
   "Read",
   "Glob",
@@ -365,11 +370,14 @@ export class WorkspaceManager {
   // ---- permissions ----
 
   /** True when toolName matches the workspace's always-allow list
-   *  (exact match, or prefix pattern like "mcp__twenty__*"). */
+   *  (exact match, or prefix pattern like "mcp__twenty__*" — except for
+   *  EXACT_RULE_ONLY tools). */
   isAlwaysAllowed(id: string, toolName: string): boolean {
     const rules = this.get(id)?.alwaysAllow ?? [];
     return rules.some((r) =>
-      r.endsWith("*") ? toolName.startsWith(r.slice(0, -1)) : toolName === r,
+      r.endsWith("*")
+        ? !EXACT_RULE_ONLY.has(toolName) && toolName.startsWith(r.slice(0, -1))
+        : toolName === r,
     );
   }
 
