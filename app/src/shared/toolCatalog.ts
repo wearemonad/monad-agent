@@ -25,12 +25,7 @@ export const INTERNAL_ALLOW_RULES = new Set<string>([
 ]);
 
 export type ToolGroup =
-  | "Files & search"
-  | "System"
-  | "Web"
-  | "Automation"
-  | "Google"
-  | "Connectors";
+  "Files & search" | "System" | "Web" | "Automation" | "Google" | "Connectors";
 
 export type ToolOption = {
   /** The always-allow rule stored on the workspace (exact name or `prefix*`). */

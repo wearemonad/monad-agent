@@ -122,4 +122,19 @@ describe("buildArtifactShell", () => {
     expect(s).toContain('"layout":"dagre"');
     expect(s).toContain('"look":"classic"');
   });
+
+  test("mermaid 13 keeps the pre-13 colours in both schemes", () => {
+    // 13.0 gave "default" and "dark" to new indigo themes and kept the old
+    // ones as "classic" and "classic-dark".
+    const look = { bg: "#fff", fg: "#000", dark: false };
+    expect(
+      buildArtifactShell("mermaid", "graph TD; a-->b", "", look),
+    ).toContain('"theme":"classic"');
+    expect(
+      buildArtifactShell("mermaid", "graph TD; a-->b", "", {
+        ...look,
+        dark: true,
+      }),
+    ).toContain('"theme":"classic-dark"');
+  });
 });

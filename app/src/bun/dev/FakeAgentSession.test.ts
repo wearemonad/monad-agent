@@ -3,8 +3,7 @@ import type { AgentStreamEvent } from "../../shared/ipc";
 import { FakeAgentSession } from "./FakeAgentSession";
 
 type Call =
-  | { delta: "text" | "thinking"; text: string }
-  | { event: AgentStreamEvent };
+  { delta: "text" | "thinking"; text: string } | { event: AgentStreamEvent };
 
 /** Play a fake run to the end at high speed and record what it sent. */
 async function play(opts: { steps: number; charsPerSecond?: number }) {

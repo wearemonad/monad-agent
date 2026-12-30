@@ -75,9 +75,10 @@ export function buildArtifactShell(
     case "mermaid": {
       // Mermaid 12 defaults to the ELK layout and the "neo" look, which
       // re-lays out and recolours existing diagrams — pin the pre-12 look.
+      // Mermaid 13 renamed the old "default"/"dark" themes to "classic…".
       const config = {
         startOnLoad: true,
-        theme: look.dark ? "dark" : "default",
+        theme: look.dark ? "classic-dark" : "classic",
         layout: "dagre",
         look: "classic",
       };

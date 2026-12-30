@@ -57,11 +57,7 @@ export function applyUpdateStatus(
 }
 
 export type UpdateButtonIcon =
-  | "idle"
-  | "checking"
-  | "available"
-  | "downloading"
-  | "downloaded";
+  "idle" | "checking" | "available" | "downloading" | "downloaded";
 
 export type UpdateButtonState = {
   icon: UpdateButtonIcon;

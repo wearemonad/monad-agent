@@ -25,8 +25,7 @@ export type WorkingMemoryOp =
   | { action: "remove"; section: WorkingMemorySection; old_text: string };
 
 export type OpResult =
-  | { ok: true; content: string; message: string }
-  | { ok: false; error: string };
+  { ok: true; content: string; message: string } | { ok: false; error: string };
 
 const EMPTY_MARKER = "_(empty)_";
 

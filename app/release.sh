@@ -133,9 +133,8 @@ fi
 # --- Match node_modules to the lockfile ---------------------------------------
 # A merged dependency bump (e.g. Dependabot moving electrobun) leaves a stale
 # node_modules until someone runs `bun install` — and then sync projects the
-# old devkit and patch-electrobun.ts refuses it. Install first (a no-op when
-# current; postinstall re-runs sync + the preload patches), before the version
-# bump so a failure leaves nothing behind.
+# old devkit. Install first (a no-op when current; postinstall re-runs sync),
+# before the version bump so a failure leaves nothing behind.
 echo "▶ Installing dependencies from bun.lock…"
 bun install --frozen-lockfile
 
@@ -182,8 +181,6 @@ echo "▶ Building Monad v${VERSION} (${CHANNEL})…"
 # Hutch devkit (.hutch/devkit), projected by sync. Hash-verified; a no-op when
 # already current.
 bunx electrobun sync
-# Re-apply the preload patches sync just overwrote (see the script).
-bun scripts/patch-electrobun.ts
 bunx vite build
 bunx electrobun build --env="$CHANNEL"
 
