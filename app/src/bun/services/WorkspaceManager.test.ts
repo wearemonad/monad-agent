@@ -148,6 +148,14 @@ describe("always-allow rules", () => {
     expect(wm.isAlwaysAllowed(wsId, "mcp__twenty__find_records")).toBe(true);
     expect(wm.isAlwaysAllowed(wsId, "mcp__posthog__query")).toBe(false);
   });
+  test("sending calendar invitations needs its own rule, not a connector-wide one", () => {
+    const tool = "mcp__google__calendar_create_event";
+    wm.setAlwaysAllow(wsId, ["mcp__google__*"]);
+    expect(wm.isAlwaysAllowed(wsId, "mcp__google__gmail_search")).toBe(true);
+    expect(wm.isAlwaysAllowed(wsId, tool)).toBe(false);
+    wm.addAlwaysAllow(wsId, tool);
+    expect(wm.isAlwaysAllowed(wsId, tool)).toBe(true);
+  });
 });
 
 describe("remember()", () => {

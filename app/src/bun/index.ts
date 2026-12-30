@@ -434,6 +434,12 @@ const broker = new PermissionBroker(
   { run: (effect) => appRuntime.runPromise(effect) },
 );
 
+/** After an always-allow change: answer the waiting calls it covers. */
+function settleGrantedPermissions(): void {
+  const requestIds = broker.settleGranted();
+  if (requestIds.length) send()?.permissionsSettled({ requestIds });
+}
+
 /** Recursively substitute ${VAR} in string values (keys/structure untouched). */
 function expandEnvStrings(
   value: unknown,
@@ -2083,7 +2089,9 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
             pushWorkspaces();
           }
         }
-        return { ok: broker.respond(requestId, allow) };
+        const ok = broker.respond(requestId, allow);
+        if (allow && always) settleGrantedPermissions();
+        return { ok };
       },
       listSessions: async () => {
         const ws = activeWs();
@@ -3240,6 +3248,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
 
       setAlwaysAllow: ({ workspaceId, alwaysAllow }) => {
         workspaces.setAlwaysAllow(workspaceId, alwaysAllow);
+        settleGrantedPermissions();
         pushWorkspaces();
         return { ok: true };
       },

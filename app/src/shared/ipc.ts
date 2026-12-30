@@ -114,6 +114,9 @@ export type PermissionRequest = {
   toolName: string;
   inputSummary: string;
   input: unknown;
+  /** False when "always allow" couldn't cover this call anyway (a file
+   *  outside the workspace), so the card doesn't offer it. */
+  canAlwaysAllow: boolean;
 };
 
 /** What produced a thread. Absent = a normal interactive chat. Recorded by the
@@ -1178,6 +1181,8 @@ export type MonadRPC = {
     messages: {
       streamBatch: StreamBatch;
       permissionRequest: PermissionRequest;
+      /** Waiting requests a new always-allow rule answered: drop their cards. */
+      permissionsSettled: { requestIds: string[] };
       workspaceChanged: { id: string };
       workspacesUpdated: { workspaces: WorkspaceInfo[] };
       driveEvent: DriveEvent;

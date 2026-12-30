@@ -13,6 +13,9 @@ type Pending = {
    *  workspace happens to be active when the user clicks (they may have
    *  switched while the run kept prompting). */
   workspaceId: string;
+  /** Whether the workspace's always-allow rules cover this very call by now
+   *  (see settleGranted). */
+  isGranted: () => boolean;
 };
 
 const TIMEOUT_MS = 5 * 60 * 1000; // agent subprocess is blocked while waiting
@@ -36,16 +39,29 @@ export class PermissionBroker {
     toolName: string,
     input: unknown,
     workspaceId: string,
+    grant: {
+      /** False when an always-allow rule can't cover this call (a file
+       *  outside the workspace): the card doesn't offer one. */
+      canAlwaysAllow?: boolean;
+      isGranted?: () => boolean;
+    } = {},
   ): Promise<boolean> {
     const requestId = randomUUID();
     const answer = Deferred.makeUnsafe<boolean>();
-    this.pending.set(requestId, { answer, runId, toolName, workspaceId });
+    this.pending.set(requestId, {
+      answer,
+      runId,
+      toolName,
+      workspaceId,
+      isGranted: grant.isGranted ?? (() => false),
+    });
     this.push({
       requestId,
       runId,
       toolName,
       inputSummary: summarize(toolName, input),
       input,
+      canAlwaysAllow: grant.canAlwaysAllow ?? true,
     });
     const wait = Deferred.await(answer).pipe(
       Effect.timeoutOrElse({
@@ -70,6 +86,18 @@ export class PermissionBroker {
 
   respond(requestId: string, allow: boolean): boolean {
     return this.settle(requestId, allow);
+  }
+
+  /** The always-allow rules changed: allow every waiting call they cover now.
+   *  The agent often fires a batch of calls at once, and each has its own
+   *  card — one "Always allow" click has to answer all of them. Returns the
+   *  settled request ids, so the UI can drop their cards. */
+  settleGranted(): string[] {
+    const settled: string[] = [];
+    for (const [id, p] of this.pending) {
+      if (p.isGranted() && this.settle(id, true)) settled.push(id);
+    }
+    return settled;
   }
 
   /** Deny everything outstanding for a run (abort/quit) so the SDK never hangs. */

@@ -136,6 +136,17 @@ describe("webview message handlers", () => {
     expect(s.permissionQueue.some((r) => r.requestId === "p1")).toBe(true);
   });
 
+  test("cards answered by a new always-allow rule disappear", () => {
+    const h = harness();
+    for (const id of ["a1", "a2", "b1"])
+      h.handlers.permissionRequest({ requestId: id, runId: "turn-9" } as any);
+    h.handlers.permissionsSettled({ requestIds: ["a1", "a2"] });
+    const left = useStore.getState().permissionQueue.map((r) => r.requestId);
+    expect(left).toContain("b1");
+    expect(left).not.toContain("a1");
+    expect(left).not.toContain("a2");
+  });
+
   test("a missing batch makes a streaming Thread resync when its run ends", () => {
     const h = harness();
     running("turn-4");

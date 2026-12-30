@@ -63,12 +63,13 @@ const BACKGROUND_SAFE_TOOLS = new Set([
   "Skill",
 ]);
 
-/** Tools that must ALWAYS go through the permission dialog, even when the
- *  workspace granted them always-allow: creating a calendar event can invite
- *  arbitrary external attendees (Google emails them — an outbound-communication
- *  side effect), so a human confirms every call. Background runs, which cannot
- *  show a dialog, are denied outright. */
-const ALWAYS_PROMPT_TOOLS = new Set(["mcp__google__calendar_create_event"]);
+/** Tools a background run may never use, whatever the workspace always-allows:
+ *  creating a calendar event can invite arbitrary external attendees (Google
+ *  emails them), and background runs read untrusted content with nobody
+ *  watching. In a chat the user's always-allow grant counts like any other. */
+const NEVER_IN_BACKGROUND_TOOLS = new Set([
+  "mcp__google__calendar_create_event",
+]);
 
 /** Warm processes are cheap but not free — cap how many stay idle. The cap is
  *  soft for sessions mid-turn: parallel threads all keep streaming; only idle
@@ -124,7 +125,7 @@ export function backgroundToolDecision(
   isAlwaysAllowed: (toolName: string) => boolean,
   safeTools?: (toolName: string, input: Record<string, unknown>) => boolean,
 ): "background-safe" | "auto-allowed" | "deny" {
-  if (ALWAYS_PROMPT_TOOLS.has(toolName)) return "deny"; // needs a human; none available
+  if (NEVER_IN_BACKGROUND_TOOLS.has(toolName)) return "deny";
   if (safeTools) {
     if (safeTools(toolName, input)) return "background-safe";
     if (isIngestGovernedTool(toolName)) return "deny";
@@ -1259,13 +1260,15 @@ export class AgentService {
       // Interactive: always-allow is honored only when every path input
       // stays inside the workspace — an out-of-workspace path on an
       // always-allowed file tool falls through to the permission dialog
-      // instead of silently passing (the grant is name-only). Tools with
-      // outbound side effects (ALWAYS_PROMPT_TOOLS) always prompt.
-      if (
-        !ALWAYS_PROMPT_TOOLS.has(toolName) &&
-        this.isAlwaysAllowed(opts.workspaceId, toolName) &&
-        fileToolPathsInsideWorkspace(toolName, input, opts.workspacePath)
-      ) {
+      // instead of silently passing (the grant is name-only).
+      const canAlwaysAllow = fileToolPathsInsideWorkspace(
+        toolName,
+        input,
+        opts.workspacePath,
+      );
+      const isGranted = () =>
+        canAlwaysAllow && this.isAlwaysAllowed(opts.workspaceId, toolName);
+      if (isGranted()) {
         log("tool", `${toolName} · ${summary} · auto-allowed`);
         return { behavior: "allow" as const, updatedInput: input };
       }
@@ -1274,6 +1277,7 @@ export class AgentService {
         toolName,
         input,
         opts.workspaceId,
+        { canAlwaysAllow, isGranted },
       );
       log(
         "permission",

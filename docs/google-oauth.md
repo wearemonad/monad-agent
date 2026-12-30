@@ -67,7 +67,7 @@ MONAD_GOOGLE_CLIENT_SECRET=GOCSPX-…
 | --- | --- | --- |
 | `gmail_search`, `gmail_read` | Find and read mail | Read-only scope |
 | `gmail_create_draft` | Create drafts for review | The agent cannot send. Sending is a human click on a draft card. |
-| `calendar_list_events`, `calendar_create_event` | Read the week, book meetings | Creating events asks for permission |
+| `calendar_list_events`, `calendar_create_event` | Read the week, book meetings | Creating events asks for permission until you always-allow it. Never available to scheduled runs. |
 | Drive folder sync | A chosen folder fills the workspace inbox every 5 minutes | Read-only scope, one folder per workspace |
 
 ## 6. Troubleshooting

@@ -250,10 +250,10 @@ export function buildGoogleToolsServer(
       ),
       tool(
         "calendar_create_event",
-        // Kept accurate by AgentService's ALWAYS_PROMPT_TOOLS: this tool can
-        // email invitations to arbitrary attendees, so every call needs a
-        // human click — always-allow never applies, background runs deny it.
-        "Create a calendar event on the primary calendar. Every call requires the user's approval via the permission dialog (never auto-approved; unavailable in scheduled runs). Attendees, if given, will receive an invitation email once the user approves.",
+        // Kept accurate by AgentService's NEVER_IN_BACKGROUND_TOOLS: this tool
+        // can email invitations to arbitrary attendees, so background runs
+        // deny it even when the user always-allowed it for their chats.
+        "Create a calendar event on the primary calendar. Needs the user's approval, once per call unless they always allow it (unavailable in scheduled runs). Attendees, if given, receive an invitation email right away, so only invite people the user asked for.",
         {
           summary: z.string(),
           startISO: z.string().describe("Start, ISO 8601 with timezone"),
