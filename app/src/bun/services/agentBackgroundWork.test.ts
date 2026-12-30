@@ -27,6 +27,7 @@ let tasks: Record<string, BackgroundTask[]>;
 let wakes: { runId: string; workspaceId: string; reason: string }[];
 let lost: string[][];
 let asked: PermissionRequest[];
+let dropped: string[];
 let broker: PermissionBroker;
 let sdk: ReturnType<typeof fakeLiveSdk>;
 let agent: AgentService;
@@ -42,8 +43,11 @@ beforeEach(async () => {
   wakes = [];
   lost = [];
   asked = [];
+  dropped = [];
   sdk = fakeLiveSdk();
-  broker = new PermissionBroker((r) => asked.push(r));
+  broker = new PermissionBroker((r) => asked.push(r), {
+    onDropped: (id) => dropped.push(id),
+  });
   rt = ManagedRuntime.make(
     AgentSessions.layer.pipe(Layer.provideMerge(TestClock.layer())),
   );
@@ -253,6 +257,73 @@ describe("sharing the thread with the user", () => {
   });
 });
 
+describe("Stop", () => {
+  test("a message stopped while the CLI still had it queued never runs", async () => {
+    const cli = await threadWithRunningTask();
+    expect(await cli.promptHook("Check the crops")).toBe("allowed");
+    await send("Delete the old cuts", "t2", "s1");
+    // The CLI's own turn runs first; the user stops before theirs starts.
+    cli.stillQueued = true;
+    cli.taskEnded("scan");
+    cli.say("Crops are fine.");
+    await settle();
+    expect(agent.abortRun("t2")).toBe(true);
+    await settle();
+    expect(await cli.promptHook("Delete the old cuts")).toBe("blocked");
+    // Only that one: sent again, it's a new message.
+    await send("Delete the old cuts", "t3", "s1");
+    expect(await cli.promptHook("Delete the old cuts")).toBe("allowed");
+  });
+
+  test("a message sent before the stopped turn has settled stays on the same process", async () => {
+    const cli = await threadWithRunningTask();
+    await send("Write a novel", "t2", "s1");
+    cli.onInterrupt = "hang";
+    agent.abortRun("t2");
+    await send("Shorter", "t3", "s1");
+    expect(sdk.processes.length).toBe(1);
+    expect(agent.isTurnActive("t3")).toBe(true);
+    cli.result({ subtype: "error_during_execution", is_error: true });
+    await settle();
+    expect(cli.inputs.slice(-1)).toEqual(["Shorter"]);
+    cli.say("Short.");
+    cli.result();
+    await settle();
+    expect(texts("t3")).toEqual(["Short."]);
+  });
+
+  test("if the stopped turn never settles, the waiting message gets a new process", async () => {
+    const cli = await threadWithRunningTask();
+    await send("Write a novel", "t2", "s1");
+    cli.onInterrupt = "hang";
+    agent.abortRun("t2");
+    await send("Shorter", "t3", "s1");
+    await advance(5_000);
+    expect(cli.inputEnded).toBe(true);
+    expect(sdk.processes.length).toBe(2);
+    expect(sdk.processes[1]!.inputs).toEqual(["Shorter"]);
+    expect(lost).toEqual([["Crop scan"]]);
+  });
+
+  test("a scheduled check-in stopped mid-turn is not still listed as due", async () => {
+    await send("Watch the PR", "t1");
+    const cli = sdk.processes[0]!;
+    cli.init("s1");
+    await settle();
+    const cron = { schedule: "6 13 * * *", next_fire_at: Date.now() };
+    await cli.stopHook([
+      { ...cron, id: "once", prompt: "Check PR", recurring: false },
+      { ...cron, id: "hourly", prompt: "Check mail", recurring: true },
+    ]);
+    cli.result();
+    cli.say("Checking…");
+    await settle();
+    agent.abortRun(wakes[0]!.runId);
+    await settle();
+    expect(tasks.s1!.map((t) => t.id)).toEqual(["hourly"]);
+  });
+});
+
 describe("the list the chat shows", () => {
   test("names, kinds and progress; a subagent's own commands stay under it", async () => {
     await send("Go", "t1");
@@ -384,7 +455,86 @@ describe("a background subagent", () => {
   });
 });
 
+describe("a background subagent's permission request", () => {
+  const ask = (cli: ReturnType<typeof fakeLiveSdk>["processes"][number]) => {
+    const gone = new AbortController();
+    const answer = cli.options!.canUseTool!("Bash", { command: "ls" }, {
+      signal: gone.signal,
+      toolUseID: "x",
+      agentID: "scan",
+    } as never);
+    return { answer, gone };
+  };
+
+  test("survives Stop on the turn, like the subagent does", async () => {
+    const cli = await threadWithRunningTask();
+    await send("And the audio?", "t2", "s1");
+    const { answer } = ask(cli);
+    await settle();
+    agent.abortRun("t2");
+    expect(broker.respond(asked[0]!.requestId, true)).toBe(true);
+    expect(await answer).toMatchObject({ behavior: "allow" });
+  });
+
+  test("is withdrawn when the subagent is stopped", async () => {
+    const cli = await threadWithRunningTask();
+    const { answer, gone } = ask(cli);
+    await settle();
+    gone.abort();
+    expect(await answer).toMatchObject({ behavior: "deny" });
+    expect(dropped).toEqual([asked[0]!.requestId]);
+  });
+});
+
 describe("when the process goes", () => {
+  test("signing in again waits for the work, then retires the process", async () => {
+    const cli = await threadWithRunningTask();
+    agent.dropIdleLiveSessions();
+    await settle();
+    expect(cli.inputEnded).toBe(false);
+    cli.tasks();
+    cli.taskEnded("scan");
+    cli.say("Done.");
+    cli.result(wakeOrigin);
+    await settle();
+    expect(cli.inputEnded).toBe(true);
+    expect(lost).toEqual([]);
+  });
+
+  test("a cancelled recurring check-in stays cancelled in the next process", async () => {
+    await send("Watch my mail", "t1");
+    const cli = sdk.processes[0]!;
+    cli.init("s1");
+    await settle();
+    const hourly = {
+      id: "h",
+      prompt: "Check mail",
+      schedule: "0 * * * *",
+      recurring: true,
+    };
+    await cli.stopHook([hourly]);
+    cli.result();
+    await settle();
+    await agent.stopBackgroundTask("s1", "h");
+    cli.exit();
+    await settle();
+    // The CLI restores recurring check-ins when it resumes a session.
+    await send("Hi again", "t2", "s1");
+    const next = sdk.processes[1]!;
+    next.init("s1");
+    await settle();
+    expect(await next.promptHook("Check mail")).toBe("blocked");
+    await next.stopHook([hourly]);
+    expect(tasks.s1).toEqual([]);
+  });
+
+  test("secrets in a task's name are masked", async () => {
+    const cli = await threadWithRunningTask();
+    cli.tasks({ id: "x", label: "curl -H sk-ant-api03-verysecretkey1234" });
+    await settle();
+    expect(tasks.s1![0]!.label).toBe("curl -H sk-…redacted");
+  });
+
   test("a crash clears the list and says what was lost", async () => {
     const cli = await threadWithRunningTask();
     cli.crash();

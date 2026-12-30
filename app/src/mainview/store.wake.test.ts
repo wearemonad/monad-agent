@@ -134,11 +134,14 @@ describe("a background subagent's permission request", () => {
     expect(permissionsFor(store(), store().activeThreadId)).toEqual([]);
   });
 
-  test("goes away when the user stops the run", () => {
+  test("stays when the user stops the run: the subagent goes on", () => {
     store().registerRun("t1");
     apply(started("t1", "s1"));
     ask("t1", { sessionId: "s1", outlivesRun: true });
+    ask("t1");
     apply({ kind: "run-error", runId: "t1", error: "Stopped", aborted: true });
+    expect(store().permissionQueue.map((r) => r.outlivesRun)).toEqual([true]);
+    store().setBackgroundTasks("s1", []);
     expect(store().permissionQueue).toEqual([]);
   });
 });

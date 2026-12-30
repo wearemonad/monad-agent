@@ -44,6 +44,9 @@ function fakeProcess(
     /** Echo the uuid of the user message a turn answers on its result, like
      *  current CLIs do. */
     echoPromptIds: false,
+    /** The last message is still queued behind the CLI's own turn: an
+     *  interrupt reports it, and it would run afterwards. */
+    stillQueued: false,
     promptIds: [] as (string | undefined)[],
     interrupts: 0,
     /** What interrupt() does: the CLI settles the turn with a result, or
@@ -203,7 +206,8 @@ function fakeProcess(
       if (p.onInterrupt === "hang") return new Promise<never>(() => {});
       if (p.onInterrupt === "settle")
         p.result({ subtype: "error_during_execution", is_error: true });
-      return undefined;
+      const last = p.promptIds[p.promptIds.length - 1];
+      return { still_queued: p.stillQueued && last ? [last] : [] };
     },
     setModel: async (model?: string) => {
       p.models.push(model);

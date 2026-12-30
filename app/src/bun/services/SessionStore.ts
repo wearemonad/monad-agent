@@ -23,6 +23,7 @@ import { wakeFromTranscript } from "../../shared/backgroundTasks";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
 import { GENERATE_IMAGE_TOOL, parseImageToolResult } from "../../shared/images";
 import {
+  forgetCancelledCheckIns,
   forgetSessionKind,
   forgetSessionOwner,
   forgetSessionOwners,
@@ -285,6 +286,7 @@ export class SessionStore {
       await deleteSession(sessionId, { dir: cwd });
       forgetSessionKind(cwd, sessionId);
       forgetSessionOwner(cwd, sessionId);
+      forgetCancelledCheckIns(cwd, sessionId);
       return true;
     } catch {
       return false;

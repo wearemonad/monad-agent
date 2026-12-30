@@ -660,9 +660,9 @@ function stepEvent(
   if (ended) {
     // A run that ended can no longer be answered — drop its stale cards,
     // its sidebar spinner, and (last event by contract) its routing entry.
-    // A background subagent goes on after a clean finish, and still waits.
+    // A background subagent goes on, and still waits.
     global.permissionQueue = s.permissionQueue.filter(
-      (r) => r.runId !== runId || (e.kind === "run-finished" && r.outlivesRun),
+      (r) => r.runId !== runId || r.outlivesRun,
     );
     const running = { ...s.runningSessions };
     for (const [sid, rid] of Object.entries(running)) {

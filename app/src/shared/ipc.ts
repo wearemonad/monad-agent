@@ -1209,7 +1209,9 @@ export type MonadRPC = {
     messages: {
       streamBatch: StreamBatch;
       permissionRequest: PermissionRequest;
-      /** Waiting requests a new always-allow rule answered: drop their cards. */
+      /** Waiting requests that ended without a click on their card (a new
+       *  always-allow rule covered them, they timed out, or whoever asked is
+       *  gone): drop the cards. */
       permissionsSettled: { requestIds: string[] };
       workspaceChanged: { id: string };
       workspacesUpdated: { workspaces: WorkspaceInfo[] };

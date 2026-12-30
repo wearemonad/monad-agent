@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   SDKMessage,
   SessionCronSummary,
@@ -8,6 +9,7 @@ import {
   labelFromSummary,
   taskOutcome,
 } from "../../shared/backgroundTasks";
+import { redactSecrets } from "./PermissionBroker";
 
 const KINDS: Record<string, BackgroundTaskKind> = {
   local_bash: "command",
@@ -23,7 +25,21 @@ const EARLY_FIRE_MS = 2 * 60_000;
 const PROMPT_MATCH_CHARS = 900;
 
 type Task = BackgroundTask & { parentId?: string };
-type Scheduled = BackgroundTask & { prompt: string };
+type Scheduled = BackgroundTask & { promptHash: string; recurring: boolean };
+
+const promptHash = (prompt: string) =>
+  createHash("sha256")
+    .update(prompt.slice(0, PROMPT_MATCH_CHARS))
+    .digest("hex")
+    .slice(0, 16);
+
+/** Where cancelled check-ins are remembered (see sessionMeta): the CLI can't
+ *  be told to drop one, so they are hidden here and blocked when they fire. */
+export type Cancellations = {
+  /** Check-in id → hash of its prompt. */
+  read: () => Record<string, string>;
+  add: (id: string, promptHash: string) => void;
+};
 
 /** What one live session left running after its replies, read from the CLI's
  *  own messages: commands, subagents, workflows and tools in the background,
@@ -32,15 +48,15 @@ type Scheduled = BackgroundTask & { prompt: string };
 export class BackgroundWork {
   private tasks = new Map<string, Task>();
   private scheduled: Scheduled[] = [];
-  /** Check-ins the user cancelled. The CLI can't be told to drop one, so they
-   *  are hidden here and blocked when they fire. */
-  private cancelled = new Map<string, string>();
   /** Every task's name: it leaves the live set before it reports its end. */
   private labels = new Map<string, string>();
   /** Tasks that ended and that the agent hasn't been told about yet. */
   private outcomes: string[] = [];
 
-  constructor(private onChange: (tasks: BackgroundTask[]) => void) {}
+  constructor(
+    private onChange: (tasks: BackgroundTask[]) => void,
+    private cancellations: Cancellations,
+  ) {}
 
   /** Anything the process must stay up for. */
   get pending(): boolean {
@@ -57,7 +73,12 @@ export class BackgroundWork {
     const shown = [...this.tasks.values()]
       .filter((t) => !t.parentId || !this.tasks.has(t.parentId))
       .map(({ parentId: _, ...task }) => task);
-    return [...shown, ...this.scheduled.map(({ prompt: _, ...task }) => task)];
+    return [
+      ...shown,
+      ...this.scheduled.map(
+        ({ promptHash: _, recurring: __, ...task }) => task,
+      ),
+    ];
   }
 
   /** Follow the CLI's task messages; everything else is ignored. */
@@ -77,13 +98,15 @@ export class BackgroundWork {
       case "background_tasks_changed": {
         const next = new Map<string, Task>();
         for (const t of msg.tasks) {
-          this.labels.set(t.task_id, t.description);
+          // Shown, notified and logged; a command line can carry a key.
+          const label = redactSecrets(t.description);
+          this.labels.set(t.task_id, label);
           if (t.ambient) continue;
           const known = this.tasks.get(t.task_id);
           next.set(t.task_id, {
             id: t.task_id,
             kind: KINDS[t.task_type] ?? "tool",
-            label: t.description,
+            label,
             startedAt: known?.startedAt ?? Date.now(),
             ...(known?.progress ? { progress: known.progress } : {}),
             ...(t.parent_task_id ? { parentId: t.parent_task_id } : {}),
@@ -105,7 +128,8 @@ export class BackgroundWork {
         // Work a subagent started reports to that subagent, not to the agent.
         if ("owned_by_subagent" in msg && msg.owned_by_subagent) break;
         const label =
-          this.labels.get(msg.task_id) || labelFromSummary(msg.summary);
+          this.labels.get(msg.task_id) ||
+          redactSecrets(labelFromSummary(msg.summary));
         this.outcomes.push(taskOutcome(label, msg.status));
         break;
       }
@@ -115,17 +139,19 @@ export class BackgroundWork {
   /** The Stop hook's list of everything scheduled to wake this session. */
   setScheduled(crons: SessionCronSummary[]): void {
     const before = new Map(this.scheduled.map((s) => [s.id, s]));
+    const cancelled = crons.length ? this.cancellations.read() : {};
     this.scheduled = crons
-      .filter((c) => !this.cancelled.has(c.id))
+      .filter((c) => !(c.id in cancelled))
       .map((c) => {
         const nextAt = "next_fire_at" in c ? c.next_fire_at : undefined;
         return {
           id: c.id,
           kind: "scheduled" as const,
-          label: labelFromSummary(c.prompt),
+          label: redactSecrets(labelFromSummary(c.prompt)),
           startedAt: before.get(c.id)?.startedAt ?? Date.now(),
           ...(typeof nextAt === "number" ? { nextAt } : {}),
-          prompt: c.prompt,
+          promptHash: promptHash(c.prompt),
+          recurring: c.recurring,
         };
       });
     if (this.scheduled.length || before.size) this.onChange(this.list());
@@ -135,7 +161,7 @@ export class BackgroundWork {
   cancelScheduled(id: string): boolean {
     const task = this.scheduled.find((s) => s.id === id);
     if (!task) return false;
-    this.cancelled.set(id, task.prompt);
+    this.cancellations.add(id, task.promptHash);
     this.scheduled = this.scheduled.filter((s) => s.id !== id);
     this.onChange(this.list());
     return true;
@@ -143,9 +169,9 @@ export class BackgroundWork {
 
   /** Whether a scheduled prompt that is about to run was cancelled. */
   isCancelled(prompt: string): boolean {
-    const head = prompt.slice(0, PROMPT_MATCH_CHARS);
-    if (this.scheduled.some((s) => s.prompt.startsWith(head))) return false;
-    return [...this.cancelled.values()].some((p) => p.startsWith(head));
+    const hash = promptHash(prompt);
+    if (this.scheduled.some((s) => s.promptHash === hash)) return false;
+    return Object.values(this.cancellations.read()).includes(hash);
   }
 
   /** The agent took a turn of its own: why, in one line for the thread. */
@@ -153,8 +179,15 @@ export class BackgroundWork {
     const outcomes = this.outcomes;
     this.outcomes = [];
     if (outcomes.length) return outcomes.join(", ");
-    if (this.scheduled.some((s) => s.nextAt && s.nextAt - EARLY_FIRE_MS <= now))
+    const isDue = (s: Scheduled) =>
+      !!s.nextAt && s.nextAt - EARLY_FIRE_MS <= now;
+    if (this.scheduled.some(isDue)) {
+      // A one-time check-in is over once it fires. The Stop hook says so too,
+      // but not when the user stops this very turn.
+      this.scheduled = this.scheduled.filter((s) => s.recurring || !isDue(s));
+      this.onChange(this.list());
       return "Scheduled check-in";
+    }
     // A monitor reports events while it keeps running.
     const running = this.list().filter((t) => t.kind !== "scheduled");
     return running.length === 1

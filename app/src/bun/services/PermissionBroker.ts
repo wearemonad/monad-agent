@@ -16,6 +16,7 @@ type Pending = {
   /** Whether the workspace's always-allow rules cover this very call by now
    *  (see settleGranted). */
   isGranted: () => boolean;
+  outlivesRun: boolean;
 };
 
 const TIMEOUT_MS = 5 * 60 * 1000; // agent subprocess is blocked while waiting
@@ -29,6 +30,9 @@ export class PermissionBroker {
     private opts: {
       /** Runs the wait (the app runtime: its logger and clock). */
       run?: (effect: Effect.Effect<boolean>) => Promise<boolean>;
+      /** A request ended without the user's answer (timed out, or whoever
+       *  asked is gone): its card must go. */
+      onDropped?: (requestId: string) => void;
     } = {},
   ) {}
 
@@ -39,7 +43,7 @@ export class PermissionBroker {
     toolName: string,
     input: unknown,
     workspaceId: string,
-    grant: {
+    details: {
       /** False when an always-allow rule can't cover this call (a file
        *  outside the workspace): the card doesn't offer one. */
       canAlwaysAllow?: boolean;
@@ -47,6 +51,8 @@ export class PermissionBroker {
       /** See PermissionRequest. */
       sessionId?: string;
       outlivesRun?: boolean;
+      /** Aborted when the caller no longer needs the answer. */
+      signal?: AbortSignal;
     } = {},
   ): Promise<boolean> {
     const requestId = randomUUID();
@@ -56,7 +62,8 @@ export class PermissionBroker {
       runId,
       toolName,
       workspaceId,
-      isGranted: grant.isGranted ?? (() => false),
+      isGranted: details.isGranted ?? (() => false),
+      outlivesRun: details.outlivesRun ?? false,
     });
     this.push({
       requestId,
@@ -64,16 +71,27 @@ export class PermissionBroker {
       toolName,
       inputSummary: summarize(toolName, input),
       input,
-      canAlwaysAllow: grant.canAlwaysAllow ?? true,
-      ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),
-      ...(grant.outlivesRun ? { outlivesRun: true } : {}),
+      canAlwaysAllow: details.canAlwaysAllow ?? true,
+      ...(details.sessionId ? { sessionId: details.sessionId } : {}),
+      ...(details.outlivesRun ? { outlivesRun: true } : {}),
     });
+    const withdraw = () => this.drop(requestId);
+    details.signal?.addEventListener("abort", withdraw, { once: true });
     const wait = Deferred.await(answer).pipe(
       Effect.timeoutOrElse({
         duration: TIMEOUT_MS,
-        orElse: () => Effect.succeed(false),
+        orElse: () =>
+          Effect.sync(() => {
+            this.drop(requestId);
+            return false;
+          }),
       }),
-      Effect.ensuring(Effect.sync(() => this.pending.delete(requestId))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          details.signal?.removeEventListener("abort", withdraw);
+          this.pending.delete(requestId);
+        }),
+      ),
     );
     const run = this.opts.run ?? ((e) => Effect.runPromise(e));
     return run(wait).catch(() => false);
@@ -105,11 +123,22 @@ export class PermissionBroker {
     return settled;
   }
 
-  /** Deny everything outstanding for a run (abort/quit) so the SDK never hangs. */
-  denyAllForRun(runId: string): void {
+  /** Deny everything outstanding for a run (abort/quit) so the SDK never
+   *  hangs. Stopping a turn spares its background subagents, and with
+   *  `spareOutliving` the requests they still wait on. */
+  denyAllForRun(
+    runId: string,
+    { spareOutliving = false }: { spareOutliving?: boolean } = {},
+  ): void {
     for (const [id, p] of this.pending) {
-      if (p.runId === runId) this.settle(id, false);
+      if (p.runId === runId && !(spareOutliving && p.outlivesRun))
+        this.drop(id);
     }
+  }
+
+  /** Deny a request nobody answered. */
+  private drop(requestId: string): void {
+    if (this.settle(requestId, false)) this.opts.onDropped?.(requestId);
   }
 
   private settle(requestId: string, allow: boolean): boolean {

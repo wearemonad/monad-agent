@@ -440,7 +440,10 @@ const broker = new PermissionBroker(
       });
     }
   },
-  { run: (effect) => appRuntime.runPromise(effect) },
+  {
+    run: (effect) => appRuntime.runPromise(effect),
+    onDropped: (id) => send()?.permissionsSettled({ requestIds: [id] }),
+  },
 );
 
 /** After an always-allow change: answer the waiting calls it covers. */
@@ -1322,7 +1325,7 @@ const agent = new AgentService(
     onWorkLost: ({ workspaceId, labels }) =>
       notify(
         workspaces.get(workspaceId)?.name ?? "Monad",
-        `Background work stopped unexpectedly: ${labels.join(", ")}`,
+        `Background work was cut short: ${labels.join(", ")}`,
       ),
     ...(fakeAgentThreads
       ? {

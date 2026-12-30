@@ -23,7 +23,12 @@ import { shellPathPending } from "./shellPath";
 import { monadTag, ULTRATHINK_SUFFIX } from "./SessionStore";
 import { FakeAgentSession } from "../dev/FakeAgentSession";
 import { sessionFilePath } from "./sessionFiles";
-import { forgetSessionOwner, recordSessionOwner } from "./sessionMeta";
+import {
+  cancelledCheckIns,
+  forgetSessionOwner,
+  recordCancelledCheckIn,
+  recordSessionOwner,
+} from "./sessionMeta";
 import { artifactOpFromToolName } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
@@ -40,7 +45,7 @@ import type {
   BackgroundTask,
   BackgroundTasksBySession,
 } from "../../shared/backgroundTasks";
-import { type AgentSession, AgentSessions } from "./AgentSession";
+import { type AgentSession, AgentSessions, QUITTING } from "./AgentSession";
 import { BackgroundWork } from "./BackgroundWork";
 import {
   BACKGROUND_STALL_MS,
@@ -250,7 +255,14 @@ type LiveSession = {
   echoesPromptIds: boolean;
   /** Everything the session left running after its replies. */
   work: BackgroundWork;
-  /** Sent while the agent was in a turn of its own: runs right after it. */
+  /** Messages stopped while the CLI still had them queued: blocked when it
+   *  gets to them. */
+  withdrawn: string[];
+  /** Signed in again since this process started: it takes no more messages,
+   *  and closes once its background work is done. */
+  retiring: boolean;
+  /** Sent while the agent was in a turn of its own, or before a stopped turn
+   *  settled: runs right after it. */
   queued: { runId: string; start: () => void } | null;
   /** Subagent output that arrived between turns, for the next one. */
   betweenTurns: SDKMessage[];
@@ -512,10 +524,12 @@ export class AgentService {
         opts.workspacePath,
         opts.resumeSessionId,
       );
-      if (s && s.turnRunId !== null && !s.abortedTurn) {
-        // The agent came back by itself just as the user hit send: their
-        // message is next.
-        if (s.wake && !s.queued) return this.queueTurn(s, auth, opts);
+      if (s && s.turnRunId !== null) {
+        // The agent came back by itself just as the user hit send, or the
+        // turn they stopped is still winding down: their message is next. (A
+        // second process on the same session would split the thread.)
+        if ((s.wake || s.abortedTurn) && !s.queued)
+          return this.queueTurn(s, auth, opts);
         throw new Error("A run is already active in this thread.");
       }
     }
@@ -594,7 +608,7 @@ export class AgentService {
         return true;
       }
       if (s.turnRunId !== runId || s.abortedTurn) continue;
-      this.broker.denyAllForRun(runId);
+      this.broker.denyAllForRun(runId, { spareOutliving: true });
       s.abortedTurn = true;
       // The UI is released immediately; the turn's result (which the CLI
       // still emits after the interrupt) is swallowed in handleLiveMessage.
@@ -613,7 +627,18 @@ export class AgentService {
       if (q) {
         // Keep the process warm — interrupt the turn, not the session. If the
         // turn never settles, the session retires the process instead.
-        s.session.interrupt(() => q.interrupt());
+        const { promptId, promptText } = s;
+        s.session.interrupt(async () => {
+          const receipt = await q.interrupt();
+          // The CLI was in a turn of its own and hasn't started this message:
+          // it would still run it next.
+          if (
+            promptId &&
+            promptText !== null &&
+            receipt?.still_queued?.includes(promptId)
+          )
+            s.withdrawn.push(promptText);
+        });
       } else {
         this.disposeLive(s.key);
       }
@@ -655,6 +680,8 @@ export class AgentService {
       if (s.workspaceId !== target.workspaceId) continue;
       if (target.sessionId && (s.sessionId || s.resumeOf) !== target.sessionId)
         continue;
+      s.work.clear();
+      if (s.queued) this.abortRun(s.queued.runId);
       this.disposeLive(s.key);
     }
   }
@@ -708,6 +735,7 @@ export class AgentService {
     );
     if (
       existing?.query &&
+      !existing.retiring &&
       canReuseLiveSession(existing, {
         authId: auth.id,
         resumeSessionId: opts.resumeSessionId,
@@ -795,6 +823,12 @@ export class AgentService {
           });
           s.flagsKey = flagsKey(cfg);
         }
+        if (s.turnRunId !== runId) return;
+        if (s.abortedTurn) {
+          // Stopped before it was sent: nothing will settle this turn.
+          this.endLiveTurn(s);
+          return;
+        }
         this.sendPrompt(
           s,
           cfg.ultrathink ? opts.prompt + ULTRATHINK_SUFFIX : opts.prompt,
@@ -852,10 +886,20 @@ export class AgentService {
       promptId: null,
       promptText: null,
       echoesPromptIds: false,
-      work: new BackgroundWork((tasks) => {
-        if (s.sessionId) this.oneShot.onTasksChanged?.(s.sessionId, tasks);
-        this.keepWarm(s);
-      }),
+      work: new BackgroundWork(
+        (tasks) => {
+          if (s.sessionId) this.oneShot.onTasksChanged?.(s.sessionId, tasks);
+          this.keepWarm(s);
+        },
+        {
+          read: () =>
+            cancelledCheckIns(s.workspacePath, s.sessionId || s.resumeOf),
+          add: (id, hash) =>
+            recordCancelledCheckIn(s.workspacePath, s.sessionId, id, hash),
+        },
+      ),
+      withdrawn: [],
+      retiring: false,
       queued: null,
       betweenTurns: [],
       lastRunId: "",
@@ -878,7 +922,10 @@ export class AgentService {
     s.session = this.sessions.open({
       open: (input, abort) => this.openLive(s, input, abort, auth, opts),
       onMessage: (msg) => this.handleLiveMessage(s, msg, opts),
-      onClosing: forget,
+      onClosing: () => {
+        forget();
+        this.startQueued(s); // on a new process
+      },
       onEnd: (error) => {
         forget();
         void this.liveEnded(s, opts, error);
@@ -967,14 +1014,8 @@ export class AgentService {
               hooks: [
                 async (input) =>
                   input.hook_event_name === "UserPromptSubmit" &&
-                  // The CLI doesn't say who wrote the prompt (it leaves
-                  // `source` out), so rule out what the user just sent.
-                  input.prompt !== s.promptText &&
-                  s.work.isCancelled(input.prompt)
-                    ? {
-                        decision: "block" as const,
-                        reason: "The user cancelled this check-in.",
-                      }
+                  this.isPromptBlocked(s, input.prompt)
+                    ? { decision: "block" as const, reason: "Cancelled." }
                     : {},
               ],
             },
@@ -993,6 +1034,19 @@ export class AgentService {
     return q;
   }
 
+  /** A prompt the CLI is about to run that the user took back: a message they
+   *  stopped while it was queued (once), or a cancelled check-in. */
+  private isPromptBlocked(s: LiveSession, prompt: string): boolean {
+    const i = s.withdrawn.indexOf(prompt);
+    if (i >= 0) {
+      s.withdrawn.splice(i, 1);
+      return true;
+    }
+    // The CLI doesn't say who wrote a prompt (it leaves `source` out), so
+    // rule out what the user just sent.
+    return prompt !== s.promptText && s.work.isCancelled(prompt);
+  }
+
   /** The session's process is gone: report the turn it took down (if any),
    *  then release everything the session held. */
   private async liveEnded(
@@ -1003,18 +1057,11 @@ export class AgentService {
     if (s.work.pending) {
       const labels = s.work.list().map((t) => t.label);
       s.work.clear();
-      // Died on its own: the user is waiting for something that won't come.
-      if (!s.session.closing && !s.session.killed)
+      // The user is waiting for something that won't come.
+      if (error !== QUITTING)
         this.oneShot.onWorkLost?.({ workspaceId: s.workspaceId, labels });
     }
-    if (s.queued) {
-      this.emit({
-        kind: "run-error",
-        runId: s.queued.runId,
-        error: "The session closed. Send the message again.",
-      });
-      s.queued = null;
-    }
+    if (error !== QUITTING) this.startQueued(s);
     const runId = s.turnRunId;
     if (runId && !s.abortedTurn) {
       // The turn in flight gets its one terminal event, however the process
@@ -1229,11 +1276,16 @@ export class AgentService {
   /** Retire every idle warm process. After a fresh `claude auth login` the
    *  next message must start a CLI that reads the new credentials, not
    *  resume one that already gave up on the old ones. Sessions mid-turn are
-   *  left alone (they end on their own). Returns how many were dropped. */
+   *  left alone (they end on their own), and ones with background work finish
+   *  it first. Returns how many were dropped. */
   dropIdleLiveSessions(): number {
     let n = 0;
     for (const s of [...this.live.values()]) {
       if (s.turnRunId !== null) continue;
+      if (s.work.pending) {
+        s.retiring = true;
+        continue;
+      }
       this.disposeLive(s.key);
       n++;
     }
@@ -1253,7 +1305,12 @@ export class AgentService {
     s.promptText = null;
     s.abortedTurn = false;
     s.turnCold = false;
-    this.keepWarm(s);
+    if (s.retiring && !s.work.pending) this.disposeLive(s.key);
+    else this.keepWarm(s);
+    this.startQueued(s);
+  }
+
+  private startQueued(s: LiveSession): void {
     const queued = s.queued;
     s.queued = null;
     queued?.start();
@@ -1499,7 +1556,7 @@ export class AgentService {
     return async (
       toolName: string,
       input: Record<string, unknown>,
-      { agentID }: { agentID?: string } = {},
+      { agentID, signal }: { agentID?: string; signal?: AbortSignal } = {},
     ) => {
       const runId = getRunId();
       const log = (kind: string, detail: string) =>
@@ -1564,6 +1621,7 @@ export class AgentService {
           isGranted,
           sessionId: session?.sessionId,
           outlivesRun: !!agentID && !!session?.work.has(agentID),
+          signal,
         },
       );
       log(
