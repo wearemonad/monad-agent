@@ -35,10 +35,7 @@ export type RenderSample = {
  *  in another workspace (the switch is part of the cost), else streaming
  *  right now, else idle (its history comes from disk). */
 export type ClickTarget =
-  | "thread-running"
-  | "thread-idle"
-  | "workspace-switch"
-  | "settings";
+  "thread-running" | "thread-idle" | "workspace-switch" | "settings";
 
 const CLICK_LABELS: Record<ClickTarget, string> = {
   "thread-running": "running Thread",

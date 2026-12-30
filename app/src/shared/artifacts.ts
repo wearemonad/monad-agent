@@ -44,8 +44,7 @@ export function isValidArtifactId(id: string): boolean {
 }
 
 export type UpdateResult =
-  | { ok: true; content: string }
-  | { ok: false; error: string };
+  { ok: true; content: string } | { ok: false; error: string };
 
 /** Apply one old_str→new_str replacement with the Edit-tool contract: the match
  *  must be exact and unique, and the error names the failure so the model can

@@ -9,13 +9,13 @@
     "format": "biome format --write"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
-    "@types/bun": "latest"
+    "@biomejs/biome": "^2.6.12",
+    "@types/bun": "^1.5.0"
   },
   "peerDependencies": {
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.328"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.358"
   }
 }
