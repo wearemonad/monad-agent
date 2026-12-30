@@ -36,8 +36,12 @@ export function buildImageToolsServer(
   return createSdkMcpServer({
     name: IMAGES_SERVER,
     version: "1.0.0",
-    instructions:
-      "Generates images and shows them in the chat. Use generate_image whenever the user asks you to create, draw, design or render a picture, illustration, card, logo, mockup or photo, branded ones included: pass the logo and other brand images as reference_images, and put the brand's colours (hex), typeface and style in the prompt. For variants, call it once for each in the same turn. You aren't shown the result, so don't describe it in detail.\nBuild an image yourself (HTML, SVG, a script) only when something in it has to be exact, such as small text, data, or a logo that came out wrong; generate the artwork first if there is any, and put the exact part on top. Then call show_images with the finished files: the user doesn't see an image that is only saved to disk.",
+    instructions: [
+      "Generates images and shows them in the chat. Use generate_image whenever the user asks for a picture, illustration, card, poster, logo, mockup or photo.",
+      "Branded ones too: the image model works from the logo itself when you pass it as a reference image, so a logo or brand style is no reason to build the image in HTML or SVG instead. Turn an SVG logo into a PNG first, and put the brand's colours (hex), typeface and style in the prompt. For variants, call it once for each in the same turn.",
+      "Build an image yourself (HTML, SVG, a script) only if the user asks for that, wants the logo or text exactly as it is, or a generated one got it wrong. Even then, generate the artwork first and put the exact part on top. Show the finished files with show_images: the user doesn't see an image that is only saved to disk.",
+      "You aren't shown generated images, so don't describe them in detail.",
+    ].join("\n"),
     tools: [
       buildGenerateImageTool(generate, files, startJob),
       buildShowImagesTool(files),
@@ -92,7 +96,7 @@ export function buildGenerateImageTool(
   };
   return tool(
     "generate_image",
-    `Generate one image from a text prompt and show it to the user in the chat. Write a complete, specific prompt: subject, style, composition, lighting, any text to render (quoted exactly). ${
+    `Generate one image from a text prompt and show it to the user in the chat. Write a complete, specific prompt: subject, style, composition, lighting, any text to render (quoted exactly). It can work from a logo, photo or style you pass in reference_images. ${
       startJob
         ? "Runs in the background: it returns at once, and you are notified when the image is ready (10–60 seconds); it is shown in the chat then. Images started in the same turn are shown together, once all are done. Don't wait or check for it."
         : "Takes 10–60 seconds."
@@ -112,7 +116,7 @@ export function buildGenerateImageTool(
         .max(MAX_REFERENCES)
         .optional()
         .describe(
-          "Paths of image files to work from: a logo to include, a photo, a style to match, an earlier version to change. PNG, JPEG or WebP. Say in the prompt what each one is for. Files outside the workspace need the user's OK each time, so download or render into the workspace; images already shown in the chat are fine.",
+          "Paths of image files to work from: a logo to include, a photo, a style to match, an earlier version to change. PNG, JPEG or WebP. Say in the prompt what each one is for. Files from the workspace, your scratchpad or this chat are used at once; others need the user's OK.",
         ),
     },
     async ({ prompt, title, aspect, reference_images }) => {
@@ -151,14 +155,14 @@ export function buildGenerateImageTool(
 export function buildShowImagesTool(files: ImageFiles) {
   return tool(
     "show_images",
-    "Show image files to the user in the chat, where they can view and download them. For images you made yourself (rendered, composed, edited, converted) or found for the user; generate_image already shows its own. Pass a set in one call so it appears together, finished versions only.",
+    "Show image files to the user in the chat, where they can view and download them. For images that already exist: found for the user, edited, or composed because something had to be exact. To make a picture, use generate_image, which shows its own. Pass a set in one call so it appears together, finished versions only.",
     {
       paths: z
         .array(z.string())
         .min(1)
         .max(12)
         .describe(
-          "Image files (PNG, JPEG, WebP or GIF). Ones outside the workspace need the user's OK each time",
+          "Image files (PNG, JPEG, WebP or GIF). Files from the workspace or your scratchpad are used at once; others need the user's OK",
         ),
     },
     async ({ paths }) => {

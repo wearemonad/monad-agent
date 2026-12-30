@@ -137,13 +137,12 @@ export function isScheduledSafeTool(
  *  inside the workspace (or the tool carries no path inputs at all). Used to
  *  path-scope the name-only always-allow list — "Read is auto-allowed" must
  *  mean "read this workspace", not "read any file on the machine".
- *  `isShown`: images the workspace's chats already show may be used again
- *  wherever they are kept. */
+ *  `isOwnImage`: images outside it that are the chat's own all the same. */
 export function fileToolPathsInsideWorkspace(
   toolName: string,
   input: Record<string, unknown>,
   workspacePath: string,
-  isShown: (image: string) => boolean = () => false,
+  isOwnImage: (image: string) => boolean = () => false,
 ): boolean {
   const imageKey = IMAGE_TOOL_PATH_KEYS[toolName];
   if (imageKey) {
@@ -153,7 +152,7 @@ export function fileToolPathsInsideWorkspace(
       images.every(
         (p) =>
           typeof p === "string" &&
-          (isShown(p) || insideWorkspace(p, workspacePath)),
+          (isOwnImage(p) || insideWorkspace(p, workspacePath)),
       )
     );
   }
@@ -166,6 +165,18 @@ export function fileToolPathsInsideWorkspace(
       return false;
   }
   return true;
+}
+
+/** Whether a file is in the scratch folder the Claude CLI gives a session (and
+ *  tells it to keep downloads and renders in):
+ *  `/tmp/claude-<uid>/<project>/<session id>/scratchpad/`. */
+export function insideSessionScratch(p: string, sessionId: string): boolean {
+  if (!sessionId || !path.isAbsolute(p)) return false;
+  const m =
+    /^(?:\/private)?\/tmp\/claude-\d+\/[^/]+\/([^/]+)\/scratchpad\/./.exec(
+      realResolve(path.resolve(p)),
+    );
+  return m?.[1] === sessionId;
 }
 
 function isSafeBash(command: string, workspacePath: string): boolean {

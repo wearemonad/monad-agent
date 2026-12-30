@@ -42,6 +42,7 @@ import type { EmailDraftData } from "../../shared/ipc";
 import {
   backgroundPolicyHint,
   fileToolPathsInsideWorkspace,
+  insideSessionScratch,
   isIngestGovernedTool,
 } from "./ingestPolicy";
 import { MEMORY_WRITE_TOOL } from "../../shared/memory";
@@ -147,7 +148,7 @@ export function backgroundToolDecision(
   workspacePath: string,
   isAlwaysAllowed: (toolName: string) => boolean,
   safeTools?: (toolName: string, input: Record<string, unknown>) => boolean,
-  isShownImage?: (image: string) => boolean,
+  isOwnImage?: (image: string) => boolean,
 ): "background-safe" | "auto-allowed" | "deny" {
   if (NEVER_IN_BACKGROUND_TOOLS.has(toolName)) return "deny";
   if (safeTools) {
@@ -162,7 +163,7 @@ export function backgroundToolDecision(
   if (BACKGROUND_SAFE_TOOLS.has(toolName)) return "background-safe";
   if (
     isAlwaysAllowed(toolName) &&
-    fileToolPathsInsideWorkspace(toolName, input, workspacePath, isShownImage)
+    fileToolPathsInsideWorkspace(toolName, input, workspacePath, isOwnImage)
   ) {
     return "auto-allowed";
   }
@@ -1689,8 +1690,9 @@ export class AgentService {
       const log = (kind: string, detail: string) =>
         this.logActivity(opts.workspacePath, { kind, detail, runId });
       const summary = summarize(toolName, input);
-      const isShownImage = (image: string) =>
-        !!this.shownImages.get(opts.workspacePath)?.has(image);
+      const isOwnImage = (image: string) =>
+        !!this.shownImages.get(opts.workspacePath)?.has(image) ||
+        insideSessionScratch(image, session?.sessionId ?? "");
       // A switched-off skill is off for every path into the run —
       // the system prompt asks the agent not to use it, this makes
       // sure it can't anyway (interactive and background alike).
@@ -1709,7 +1711,7 @@ export class AgentService {
           opts.workspacePath,
           (t) => this.isAlwaysAllowed(opts.workspaceId, t),
           opts.safeTools,
-          isShownImage,
+          isOwnImage,
         );
         if (decision !== "deny") {
           log("tool", `${toolName} · ${summary} · ${decision}`);
@@ -1736,7 +1738,7 @@ export class AgentService {
         toolName,
         input,
         opts.workspacePath,
-        isShownImage,
+        isOwnImage,
       );
       const isGranted = () =>
         canAlwaysAllow && this.isAlwaysAllowed(opts.workspaceId, toolName);
