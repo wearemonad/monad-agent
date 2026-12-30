@@ -80,7 +80,7 @@ git config tag.gpgsign true</pre>
   <li>Refuses to run on a dirty tree (so each build maps to a commit) or while a dev session is running.</li>
   <li>Bumps the version in <code>app/electrobun.config.ts</code> and <code>app/package.json</code>, then builds.</li>
   <li>Verifies the build before uploading anything: update URL baked in, built-in Google client baked in, Developer ID signed and notarized.</li>
-  <li>Uploads bundles and patches to R2, then the manifest <b>last</b> — the manifest flips the release live, so a half-finished upload never breaks anyone.</li>
+  <li>Uploads bundles and patches to R2, then the manifest <b>last</b> — the manifest flips the release live, so a half-finished upload never breaks anyone. A second manifest, <code>…-update-v2.json</code>, goes up with it: v0.7.0 reads that one first.</li>
   <li>Commits the version bump, pushes, and creates a GitHub release with the <code>.dmg</code> attached. <code>stable</code> tags <code>vX.Y.Z</code>; <code>canary</code> tags <code>vX.Y.Z-canary</code> as a prerelease.</li>
 </ol>
 <div class="note">Keep <code>app/artifacts/</code> from the previous release in place — it's the diff base for patch generation. Losing it is harmless; the next update is just a full download instead of a few KB.</div>
