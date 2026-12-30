@@ -125,7 +125,7 @@ describe("backgroundToolDecision precedence", () => {
   });
 
   // integrations#12: calendar events can invite arbitrary external attendees —
-  // every call needs a human, so background runs deny even with a grant.
+  // background runs deny even with a grant (nobody is there to check the list).
   test("calendar_create_event is denied in background runs regardless of grants", () => {
     expect(
       backgroundToolDecision(

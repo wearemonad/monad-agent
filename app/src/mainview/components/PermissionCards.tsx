@@ -84,16 +84,18 @@ export function PermissionCards() {
             >
               Deny{i === 0 && " (Esc)"}
             </Button>
-            <button
-              type="button"
-              className="ml-auto text-[0.6875rem] text-muted-foreground hover:text-foreground truncate"
-              title={`Allow and never ask again for ${req.toolName} in this workspace`}
-              onClick={() =>
-                void api.respondPermission(req.requestId, true, true)
-              }
-            >
-              Always allow in this workspace
-            </button>
+            {req.canAlwaysAllow && (
+              <button
+                type="button"
+                className="ml-auto text-[0.6875rem] text-muted-foreground hover:text-foreground truncate"
+                title={`Allow and never ask again for ${req.toolName} in this workspace`}
+                onClick={() =>
+                  void api.respondPermission(req.requestId, true, true)
+                }
+              >
+                Always allow in this workspace
+              </button>
+            )}
           </div>
         </div>
       ))}

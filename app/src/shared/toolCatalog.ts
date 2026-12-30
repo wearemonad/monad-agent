@@ -148,8 +148,9 @@ export const GOOGLE_TOOL_OPTIONS: ToolOption[] = [
   {
     rule: "mcp__google__calendar_create_event",
     label: "Calendar — create event",
-    description: "Add an event to the calendar.",
+    description: "Add an event to the calendar. Emails anyone it invites.",
     group: "Google",
+    sensitive: true,
   },
 ];
 

@@ -74,7 +74,7 @@ MONAD_GOOGLE_CLIENT_SECRET=GOCSPX-…</pre>
   <tr><th>Tool</th><th>Capability</th><th>Guardrail</th></tr>
   <tr><td><code>gmail_search</code>, <code>gmail_read</code></td><td>Find and read mail</td><td>Read-only scope</td></tr>
   <tr><td><code>gmail_create_draft</code></td><td>Create drafts for review</td><td>The agent cannot send. Sending is a human click on a draft card.</td></tr>
-  <tr><td><code>calendar_list_events</code>, <code>calendar_create_event</code></td><td>Read the week, book meetings</td><td>Creating events asks for permission</td></tr>
+  <tr><td><code>calendar_list_events</code>, <code>calendar_create_event</code></td><td>Read the week, book meetings</td><td>Creating events asks for permission until you always-allow it. Never available to scheduled runs.</td></tr>
   <tr><td>Drive folder sync</td><td>A chosen folder fills the workspace inbox every 5 minutes</td><td>Read-only scope, one folder per workspace</td></tr>
 </table>
 

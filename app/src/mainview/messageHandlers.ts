@@ -81,6 +81,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
       if (gap) void closeLostRuns();
     },
     permissionRequest: (req) => store().enqueuePermission(req),
+    permissionsSettled: ({ requestIds }) => {
+      for (const id of requestIds) store().removePermission(id);
+    },
     workspaceChanged: () => {
       store().newChat();
       void deps.refreshSidebar();
