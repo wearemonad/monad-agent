@@ -1199,7 +1199,7 @@ function runDoneMessage(
 ): string {
   if (ctx.wake) return `${ctx.wake}. There’s an update in the thread.`;
   const running = (agent.backgroundTasks()[sessionId] ?? []).filter(
-    (t) => t.kind !== "scheduled",
+    (t) => t.kind !== "scheduled" && !t.outcome,
   );
   return running.length
     ? `Still working in the background: ${running.map((t) => t.label).join(", ")}`

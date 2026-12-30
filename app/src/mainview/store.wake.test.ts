@@ -111,33 +111,6 @@ describe("the agent comes back", () => {
   });
 });
 
-describe("an image that is ready before the agent comes back", () => {
-  const image = (runId: string, sessionId?: string): AgentStreamEvent => ({
-    kind: "image",
-    runId,
-    sessionId,
-    path: "/i/fox.png",
-    name: "fox.png",
-  });
-  const shown = () =>
-    (byId("s1")?.items ?? []).filter((i) => i.type === "image").length;
-
-  test("shows in its thread with no run on, and only once", () => {
-    thread("s1");
-    store().newChat();
-    apply(image("job-1", "s1"));
-    expect(shown()).toBe(1);
-    expect(activeThread(store()).items).toEqual([]);
-    apply(started("w1", "s1", "“Image: a fox” finished"), image("w1"));
-    expect(shown()).toBe(1);
-  });
-
-  test("in a thread not in memory it waits for the agent's own turn", () => {
-    apply(image("job-1", "gone"));
-    expect(byId("gone")).toBeUndefined();
-  });
-});
-
 describe("a background subagent's permission request", () => {
   const ask = (runId: string, extra: Partial<PermissionRequest> = {}) =>
     store().enqueuePermission({

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlarmClock, ChevronDown, Loader2 } from "lucide-react";
+import { AlarmClock, Check, ChevronDown, Loader2, X } from "lucide-react";
 import type { BackgroundTask } from "../../shared/backgroundTasks";
 import { cn } from "@/lib/utils";
 import { useActiveThread, useStore } from "../store";
@@ -40,14 +40,13 @@ function Bar({
   const [open, setOpen] = useState(false);
   const now = useNow();
   const only = tasks.length === 1 ? tasks[0] : undefined;
-  const running = tasks.some((t) => t.kind !== "scheduled");
   return (
     <section
       aria-label="Background work"
       className="pointer-events-auto mx-3 rounded-t-xl border border-b-0 border-border bg-popover text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 ease-out"
     >
       <div className="flex h-8 items-center gap-2 px-3">
-        <TaskIcon scheduled={!running} />
+        <TaskIcon task={tasks.find(isRunning) ?? tasks[0]!} />
         {only ? (
           <TaskLine task={only} now={now} />
         ) : (
@@ -68,15 +67,19 @@ function Bar({
             />
           </button>
         )}
-        {only && <StopButton sessionId={sessionId} task={only} />}
+        {only && !only.outcome && (
+          <StopButton sessionId={sessionId} task={only} />
+        )}
       </div>
       {!only && open && (
         <ul className="max-h-48 overflow-y-auto border-t border-border py-1">
           {tasks.map((task) => (
             <li key={task.id} className="flex h-7 items-center gap-2 px-3">
-              <TaskIcon scheduled={task.kind === "scheduled"} />
+              <TaskIcon task={task} />
               <TaskLine task={task} now={now} />
-              <StopButton sessionId={sessionId} task={task} />
+              {!task.outcome && (
+                <StopButton sessionId={sessionId} task={task} />
+              )}
             </li>
           ))}
         </ul>
@@ -85,8 +88,14 @@ function Bar({
   );
 }
 
-function TaskIcon({ scheduled }: { scheduled: boolean }) {
-  return scheduled ? (
+const isRunning = (t: BackgroundTask) => t.kind !== "scheduled" && !t.outcome;
+
+function TaskIcon({ task }: { task: BackgroundTask }) {
+  if (task.outcome === "ready")
+    return <Check size={12} aria-hidden className="shrink-0 text-success" />;
+  if (task.outcome === "failed")
+    return <X size={12} aria-hidden className="shrink-0 text-destructive" />;
+  return task.kind === "scheduled" ? (
     <AlarmClock size={12} aria-hidden className="shrink-0" />
   ) : (
     <Loader2

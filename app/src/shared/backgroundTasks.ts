@@ -17,20 +17,39 @@ export type BackgroundTask = {
   progress?: string;
   /** Scheduled check-ins: when the next one fires (epoch ms). */
   nextAt?: number;
+  /** It ended, but waits for the others it was asked for with (or for the
+   *  current reply to end) before the agent comes back about all of them. */
+  outcome?: "ready" | "failed";
 };
 
 /** Live background work per session id (sessions with none are absent). */
 export type BackgroundTasksBySession = Record<string, BackgroundTask[]>;
 
-/** "“Crop scan” finished" — why the agent came back, for one ended task. */
-export function taskOutcome(label: string, status: string): string {
-  const verb =
-    status === "completed"
-      ? "finished"
-      : status === "failed"
-        ? "failed"
-        : "was stopped";
-  return `“${label}” ${verb}`;
+export type TaskOutcome = { label: string; status: string };
+
+const VERBS = [
+  ["completed", "finished"],
+  ["failed", "failed"],
+  ["stopped", "was stopped"],
+] as const;
+
+/** Why the agent came back: "“Crop scan” finished". Three or more are counted
+ *  instead: "4 background tasks: 3 finished, 1 failed". */
+export function outcomesLine(outcomes: TaskOutcome[]): string {
+  if (outcomes.length < 3)
+    return outcomes
+      .map(({ label, status }) => {
+        const [, verb] = VERBS.find(([s]) => s === status) ?? VERBS[2];
+        return `“${label}” ${verb}`;
+      })
+      .join(", ");
+  const counts = VERBS.flatMap(([status, verb]) => {
+    const n = outcomes.filter((o) => o.status === status).length;
+    return n ? [`${n} ${verb.replace("was ", "")}`] : [];
+  });
+  return counts.length === 1
+    ? `${outcomes.length} background tasks ${counts[0]!.replace(/^\d+ /, "")}`
+    : `${outcomes.length} background tasks: ${counts.join(", ")}`;
 }
 
 const NOTIFICATION = /<task-notification>([\s\S]*?)<\/task-notification>/g;
@@ -72,11 +91,9 @@ export function taskNotification(n: {
  *  chat showed. Null when the text isn't one. */
 export function wakeFromTranscript(text: string): string | null {
   if (!text.trimStart().startsWith("<task-notification>")) return null;
-  const outcomes = [...text.matchAll(NOTIFICATION)].map(([, xml]) =>
-    taskOutcome(
-      labelFromSummary(field(xml!, "summary")) || "Background task",
-      field(xml!, "status"),
-    ),
-  );
-  return outcomes.length ? outcomes.join(", ") : null;
+  const outcomes = [...text.matchAll(NOTIFICATION)].map(([, xml]) => ({
+    label: labelFromSummary(field(xml!, "summary")) || "Background task",
+    status: field(xml!, "status"),
+  }));
+  return outcomes.length ? outcomesLine(outcomes) : null;
 }

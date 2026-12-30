@@ -83,6 +83,21 @@ test("images made in the background replay after the note, all of them", async (
   ]);
 });
 
+test("three or more ends are counted, not listed", async () => {
+  const note = (label: string) =>
+    taskNotification({ id: label, label, status: "completed", result: "" });
+  const { sid } = thread([
+    "Go",
+    "On it.",
+    ["a", "b", "c"].map(note).join("\n"),
+  ]);
+  const { items } = await new SessionStore().history(home.workspace, sid);
+  expect(items[2]).toEqual({
+    type: "wake",
+    text: "3 background tasks finished",
+  });
+});
+
 test("the memory log never records a notification as something the user asked", () => {
   const { jsonl } = thread([
     "Check the crops",

@@ -52,6 +52,8 @@ function saveUnread(ids: string[]) {
   localStorage.setItem(UNREAD_KEY, JSON.stringify(ids));
 }
 
+export type ImageItem = Extract<ChatItem, { type: "image" }>;
+
 export type RunState = "idle" | "running";
 
 const RUN_OPTIONS_KEY = "monad-run-options";
@@ -256,6 +258,8 @@ type MonadState = {
     error?: string;
   } | null;
   knowledgeOpen: boolean;
+  /** The image viewer: a gallery's images and which one it opened on. */
+  viewedImages: { images: ImageItem[]; index: number } | null;
   /** About dialog (opened from the native app menu). */
   aboutOpen: boolean;
   /** Doc to auto-open when the knowledge modal opens (clickable citations). */
@@ -365,6 +369,8 @@ type MonadState = {
   setKnowledgePaths: (paths: string[]) => void;
   openArtifact: (id: string, version?: number) => void;
   closeArtifactPanel: () => void;
+  openImages: (images: ImageItem[], index: number) => void;
+  closeImages: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
   bumpGmailDrafts: () => void;
@@ -562,10 +568,6 @@ function reduceThread(
     case "email-draft":
       return { items: [...t.items, { type: "email-draft", draft: e.draft }] };
     case "image":
-      // One made in the background shows when it's ready, and comes again with
-      // the agent's own turn about it.
-      if (t.items.some((i) => i.type === "image" && i.path === e.path))
-        return {};
       return {
         items: [...t.items, { type: "image", path: e.path, name: e.name }],
       };
@@ -647,16 +649,6 @@ function stepEvent(
     const adopted = adoptWake(s, e.runId, e.sessionId);
     const step = stepEvent({ ...s, ...adopted }, e);
     return { patch: { ...adopted, ...step?.patch } };
-  }
-  if (e.kind === "image" && e.sessionId) {
-    const id = threadIdFor(s, e.sessionId);
-    const t = id ? s.threads[id] : undefined;
-    // Not in memory: the agent's turn brings it again.
-    if (!id || !t) return null;
-    const next = t.loaded
-      ? { ...t, ...reduceThread(t, e) }
-      : { ...t, pending: [...t.pending, e] };
-    return { patch: { threads: { ...s.threads, [id]: next } } };
   }
   const runId = e.runId;
   // Route by the run's own thread. Unknown runId = a run this UI never
@@ -754,6 +746,7 @@ export const useStore = create<MonadState>((set, get) => ({
   claudeAuth: null,
   claudeLoginResult: null,
   knowledgeOpen: false,
+  viewedImages: null,
   aboutOpen: false,
   knowledgeInitialPath: null,
   knowledgePaths: [],
@@ -1149,6 +1142,8 @@ export const useStore = create<MonadState>((set, get) => ({
         ? { knowledgeOpen }
         : { knowledgeOpen, knowledgeInitialPath: null },
     ),
+  openImages: (images, index) => set({ viewedImages: { images, index } }),
+  closeImages: () => set({ viewedImages: null }),
   setAboutOpen: (aboutOpen) => set({ aboutOpen }),
   openKnowledgeAt: (knowledgeInitialPath) =>
     set({ knowledgeOpen: true, knowledgeInitialPath }),

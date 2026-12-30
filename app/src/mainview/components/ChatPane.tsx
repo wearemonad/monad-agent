@@ -55,6 +55,7 @@ import { TranscriptMinimap } from "./TranscriptMinimap";
 import { ARTIFACT_ICONS } from "./ArtifactPanel";
 import { EmailDraftCard } from "./EmailDraftCard";
 import { BackgroundTasksBar } from "./BackgroundTasksBar";
+import { ImageGallery } from "./ImageGallery";
 import { PermissionCards } from "./PermissionCards";
 import { create } from "zustand";
 import { BackgroundWarmup } from "../lib/backgroundWarmup";
@@ -404,97 +405,6 @@ function HighlightedText({ text }: { text: string }) {
     ),
   );
 }
-
-/** An image the agent generated, shown from where the harness left it (the
- *  transcript stores only its path). Nothing is copied unless the user
- *  saves it. */
-function GeneratedImage({ path, name }: { path: string; name: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
-
-  const [inlined, setInlined] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    setInlined(false);
-    void api.readChatImage(path).then((res) => {
-      if (!live) return;
-      const next = res.url ?? res.dataUrl;
-      if (next) setSrc(next);
-      else setMissing(true);
-    });
-    return () => {
-      live = false;
-    };
-  }, [path]);
-
-  /** The loopback URL didn't load (webview policy, server gone): ask once
-   *  for the bytes inline instead. */
-  const fallBackToInline = () => {
-    if (inlined) return setMissing(true);
-    setInlined(true);
-    void api
-      .readChatImage(path, true)
-      .then((res) => (res.dataUrl ? setSrc(res.dataUrl) : setMissing(true)));
-  };
-
-  const save = async () => {
-    const res = await api.saveChatImage(path);
-    if (res.savedPath) setSaved(res.savedPath);
-    else if (res.error)
-      useStore.getState().push({ type: "info", text: res.error });
-  };
-
-  if (missing) {
-    return (
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <ImageIcon size={13} />
-        {name} — no longer available
-      </div>
-    );
-  }
-  return (
-    <div className="flex w-fit max-w-[min(90%,32rem)] flex-col gap-1.5">
-      <button
-        className="overflow-hidden rounded-xl border border-border bg-muted/40"
-        title="Open in Preview"
-        onClick={() => void api.openChatImage(path)}
-      >
-        {src ? (
-          <img
-            src={src}
-            alt={name}
-            decoding="async"
-            onError={fallBackToInline}
-            className="block max-h-[32rem] w-auto"
-          />
-        ) : (
-          <div className="flex size-64 items-center justify-center">
-            <Loader2 size={18} className="animate-spin text-muted-foreground" />
-          </div>
-        )}
-      </button>
-      <div className="flex items-center gap-3 text-[0.6875rem] text-muted-foreground">
-        <button
-          className="hover:text-foreground"
-          onClick={() => void api.openChatImage(path)}
-        >
-          Open
-        </button>
-        <button className="hover:text-foreground" onClick={() => void save()}>
-          Save…
-        </button>
-        {saved && (
-          <span className="truncate" title={saved}>
-            Saved to {saved.split("/").slice(-2).join("/")}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
 /** One transcript block, memoized. Block objects are stable across item
  *  appends (toBlocks reuses unchanged blocks), so when the list re-renders,
  *  the shallow compare bails everywhere except the block that changed. */
@@ -506,6 +416,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
   if (block.kind === "activity") {
     return <ActivityGroup entries={block.entries} />;
   }
+  if (block.kind === "images") return <ImageGallery images={block.entries} />;
   const { item } = block;
   switch (item.type) {
     case "user":
@@ -523,8 +434,6 @@ const TranscriptBlock = memo(function TranscriptBlock({
       return null;
     case "email-draft":
       return <EmailDraftCard draft={item.draft} />;
-    case "image":
-      return <GeneratedImage path={item.path} name={item.name} />;
     case "artifact": {
       const Icon = ARTIFACT_ICONS[item.artifactType];
       const verb =

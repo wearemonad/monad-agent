@@ -30,6 +30,12 @@ test("one task goes by its name, several by their number", () => {
   expect(tasksTitle([task(), checkIn])).toBe(
     "1 running in the background · 1 check-in",
   );
+  expect(
+    tasksTitle([task(), task({ id: "b", outcome: "ready" }), checkIn]),
+  ).toBe("1 running in the background · 1 ready · 1 check-in");
+  expect(tasksTitle([task(), task({ id: "b", outcome: "failed" })])).toBe(
+    "1 running in the background · 1 failed",
+  );
   expect(tasksTitle([checkIn, { ...checkIn, id: "d" }])).toBe("2 check-ins");
 });
 
@@ -41,4 +47,6 @@ test("a check-in shows when it is due, not how long it has waited", () => {
     /^Thu .*05/,
   );
   expect(taskTime(task(), 61_000)).toBe("1m");
+  expect(taskTime(task({ outcome: "ready" }), 61_000)).toBe("Ready");
+  expect(taskTime(task({ outcome: "failed" }), 61_000)).toBe("Failed");
 });

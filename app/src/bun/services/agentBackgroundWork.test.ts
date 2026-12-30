@@ -566,38 +566,69 @@ describe("an image Monad makes in the background", () => {
     expect(kinds(runId).slice(2)).toEqual(["text", "run-finished"]);
   });
 
-  test("the user can keep chatting; the image shows at once, the agent follows up after", async () => {
+  test("the user can keep chatting: the chat stays theirs until that reply is over", async () => {
     const { cli, jobs } = await threadMaking("Image: a red fox");
     await send("What's on my calendar?", "t2", "s1");
     await jobs[0]!.finish(made("fox"));
-    expect(images().map(([, name]) => name)).toEqual(["fox"]);
-    expect(events.find((e) => e.kind === "image")).toMatchObject({
-      sessionId: "s1",
-    });
+    expect(images()).toEqual([]);
+    expect(tasks.s1).toMatchObject([
+      { label: "Image: a red fox", outcome: "ready" },
+    ]);
     expect(cli.inputs.length).toBe(2);
 
     cli.say("Nothing today.");
     cli.result();
     await settle();
-    expect(texts("t2")).toEqual(["Nothing today."]);
-    expect(kinds("t2").pop()).toBe("run-finished");
+    expect(kinds("t2")).toEqual(["run-started", "text", "run-finished"]);
     expect(wakes.length).toBe(1);
+    expect(images()).toEqual([[wakes[0]!.runId, "fox"]]);
     expect(cli.inputs[2]).toContain("Generated fox.");
+    expect(tasks.s1).toEqual([]);
   });
 
-  test("several images: each shows when ready, the agent comes back once", async () => {
-    const { cli, jobs } = await threadMaking("Image: a", "Image: b");
-    await jobs[1]!.finish(made("b"));
-    expect(images().map(([, name]) => name)).toEqual(["b"]);
+  test("images asked for together show together, in the order asked, with one reply", async () => {
+    const { cli, jobs } = await threadMaking(
+      "Image: a",
+      "Image: b",
+      "Image: c",
+    );
+    await jobs[2]!.finish(made("c"));
+    await jobs[1]!.finish({ ok: false, result: "No credits.", images: [] });
+    expect(images()).toEqual([]);
     expect(wakes).toEqual([]);
+    expect(tasks.s1!.map((t) => [t.label, t.outcome])).toEqual([
+      ["Image: a", undefined],
+      ["Image: b", "failed"],
+      ["Image: c", "ready"],
+    ]);
+    // Nothing left to stop on a finished one.
+    expect(await agent.stopBackgroundTask("s1", tasks.s1![2]!.id)).toBe(false);
     await advance(3 * IDLE);
     expect(cli.inputEnded).toBe(false);
-    await jobs[0]!.finish({ ok: false, result: "No credits.", images: [] });
+
+    await jobs[0]!.finish(made("a"));
     expect(wakes.map((w) => w.reason)).toEqual([
-      "“Image: b” finished, “Image: a” failed",
+      "3 background tasks: 2 finished, 1 failed",
     ]);
+    expect(images().map(([, name]) => name)).toEqual(["a", "c"]);
     expect(cli.inputs.length).toBe(2);
     expect(cli.inputs[1]).toContain("No credits.");
+  });
+
+  test("a later request doesn't hold up an earlier one", async () => {
+    const { cli, jobs } = await threadMaking("Image: a");
+    await send("And an owl", "t2", "s1");
+    const owl = job("Image: owl");
+    cli.say("On it.");
+    cli.result();
+    await settle();
+    await jobs[0]!.finish(made("a"));
+    expect(images().map(([, name]) => name)).toEqual(["a"]);
+    cli.say("The first one.");
+    cli.result();
+    await settle();
+    await owl.finish(made("owl"));
+    expect(images().map(([, name]) => name)).toEqual(["a", "owl"]);
   });
 
   test("Stop cancels it: no reply, but the agent knows", async () => {

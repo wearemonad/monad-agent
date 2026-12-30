@@ -230,9 +230,9 @@ describe("stable transcript blocks (PR 3e)", () => {
       for (let b = 0; b < prev.length - 1; b++) {
         const block = prev[b];
         const lastIdx =
-          block.kind === "activity"
-            ? items.indexOf(block.entries[block.entries.length - 1])
-            : items.indexOf(block.item);
+          block.kind === "item"
+            ? items.indexOf(block.item)
+            : items.indexOf(block.entries[block.entries.length - 1]);
         if (lastIdx !== -1 && lastIdx < changedAt)
           expect(blocks[b]).toBe(block);
       }

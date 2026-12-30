@@ -138,7 +138,7 @@ export function rowType(row: Row): string {
   const b = row.block;
   return b.kind === "activity"
     ? "activity"
-    : b.item.type === "user"
+    : b.kind === "item" && b.item.type === "user"
       ? "user"
       : "card";
 }

@@ -55,15 +55,7 @@ export type AgentStreamEvent =
   /** An image the agent generated. `path` is where the agent's harness left
    *  it (Codex's generated_images folder); the webview loads it via
    *  readChatImage and the user saves a copy only if they want one. */
-  | {
-      kind: "image";
-      runId: string;
-      path: string;
-      name: string;
-      /** Set for an image made in the background, which can be ready while
-       *  its Thread has no run on: the session names the Thread. */
-      sessionId?: string;
-    }
+  | { kind: "image"; runId: string; path: string; name: string }
   /** Token accounting after each top-level assistant API call. contextTokens
    *  is the size of the conversation in the model's context right now (input +
    *  cache + output of the latest call); the UI accumulates them into the

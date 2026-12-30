@@ -49,7 +49,7 @@ import {
   type BackgroundTask,
   type BackgroundTasksBySession,
   taskNotification,
-  taskOutcome,
+  outcomesLine,
 } from "../../shared/backgroundTasks";
 import { type AgentSession, AgentSessions, QUITTING } from "./AgentSession";
 import {
@@ -1103,7 +1103,7 @@ export class AgentService {
     error: unknown,
   ): Promise<void> {
     if (s.work.pending) {
-      const labels = s.work.list().map((t) => t.label);
+      const labels = s.work.list().flatMap((t) => (t.outcome ? [] : t.label));
       const told = s.work.clear();
       if (error !== QUITTING && told.length && s.sessionId)
         this.untold.set(s.sessionId, [
@@ -1387,34 +1387,29 @@ export class AgentService {
 
   /** Do a job for the agent while the chat goes on. */
   private startJob(s: LiveSession, job: Job): void {
-    const { id, signal } = s.work.startJob(job.label);
+    const { id, signal } = s.work.startJob(
+      job.label,
+      s.turnRunId ?? s.lastRunId,
+    );
     void job
       .run(signal)
       .catch((e): JobResult => ({ ok: false, result: friendly(e), images: [] }))
       .then((result) => {
-        if (!s.work.finishJob(id, result) || this.reportJobs(s)) return;
-        // The agent hears of it later (it is mid-turn, or other jobs still
-        // run); the user needn't wait.
-        for (const image of result.images)
-          this.emit({
-            kind: "image",
-            runId: id,
-            sessionId: s.sessionId,
-            ...image,
-          });
+        if (s.work.finishJob(id, result)) this.reportJobs(s);
       });
   }
 
   /** Between turns, tell the agent about the jobs that ended: a turn of its
-   *  own. False when there is nothing to tell yet, or it has to wait. */
-  private reportJobs(s: LiveSession): boolean {
-    if (s.turnRunId !== null || s.session.closing) return false;
+   *  own, with everything they made. Until then the chat shows nothing: jobs
+   *  ending one by one would keep dropping into whatever is being said. */
+  private reportJobs(s: LiveSession): void {
+    if (s.turnRunId !== null || s.session.closing) return;
     const reports = s.work.takeReports();
-    if (!reports.length) return false;
+    if (!reports.length) return;
     const status = (r: JobReport) => (r.ok ? "completed" : "failed");
     const runId = this.beginWake(
       s,
-      reports.map((r) => taskOutcome(r.label, status(r))).join(", "),
+      outcomesLine(reports.map((r) => ({ label: r.label, status: status(r) }))),
     );
     for (const image of reports.flatMap((r) => r.images))
       this.emit({ kind: "image", runId, ...image });
@@ -1424,7 +1419,6 @@ export class AgentService {
         .map((r) => taskNotification({ ...r, status: status(r) }))
         .join("\n"),
     );
-    return true;
   }
 
   /** A turn nobody asked for: the CLI started one because background work

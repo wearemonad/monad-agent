@@ -7,7 +7,8 @@ import {
   type BackgroundTask,
   type BackgroundTaskKind,
   labelFromSummary,
-  taskOutcome,
+  outcomesLine,
+  type TaskOutcome,
 } from "../../shared/backgroundTasks";
 import type { GeneratedImage } from "../../shared/images";
 import { redactSecrets } from "./PermissionBroker";
@@ -59,6 +60,15 @@ export type StartJob = (job: Job) => void;
 /** A job that ended, to be told to the agent. */
 export type JobReport = JobResult & { id: string; label: string };
 
+type RunningJob = {
+  label: string;
+  batch: string;
+  startedAt: number;
+  abort: AbortController;
+  /** Set once it has ended and waits to be told. */
+  result?: JobResult;
+};
+
 /** What one live session left running after its replies. Commands, subagents,
  *  workflows, tools and scheduled check-ins live in the CLI process and are
  *  read from its messages; jobs are Monad's own. The agent has to hear about
@@ -66,15 +76,14 @@ export type JobReport = JobResult & { id: string; label: string };
 export class BackgroundWork {
   private tasks = new Map<string, Task>();
   private scheduled: Scheduled[] = [];
-  private jobs = new Map<string, BackgroundTask & { abort: AbortController }>();
-  private reports: JobReport[] = [];
+  private jobs = new Map<string, RunningJob>();
   /** Cancellations as last read, plus this process's own: a read that fails
    *  later must not bring a cancelled check-in back. */
   private cancelled: Record<string, string> = {};
   /** Every task's name: it leaves the live set before it reports its end. */
   private labels = new Map<string, string>();
   /** Tasks that ended and that the agent hasn't been told about yet. */
-  private outcomes: string[] = [];
+  private outcomes: TaskOutcome[] = [];
 
   constructor(
     private onChange: (tasks: BackgroundTask[]) => void,
@@ -84,10 +93,7 @@ export class BackgroundWork {
   /** Anything the process must stay up for. */
   get pending(): boolean {
     return (
-      this.tasks.size > 0 ||
-      this.scheduled.length > 0 ||
-      this.jobs.size > 0 ||
-      this.reports.length > 0
+      this.tasks.size > 0 || this.scheduled.length > 0 || this.jobs.size > 0
     );
   }
 
@@ -103,7 +109,15 @@ export class BackgroundWork {
       .map(({ parentId: _, ...task }) => task);
     return [
       ...shown,
-      ...[...this.jobs.values()].map(({ abort: _, ...task }) => task),
+      ...[...this.jobs].map(([id, { label, startedAt, result }]) => ({
+        id,
+        kind: "tool" as const,
+        label,
+        startedAt,
+        ...(result
+          ? { outcome: result.ok ? ("ready" as const) : ("failed" as const) }
+          : {}),
+      })),
       ...this.scheduled.map(
         ({ promptHash: _, recurring: __, ...task }) => task,
       ),
@@ -159,19 +173,19 @@ export class BackgroundWork {
         const label =
           this.labels.get(msg.task_id) ||
           redactSecrets(labelFromSummary(msg.summary));
-        this.outcomes.push(taskOutcome(label, msg.status));
+        this.outcomes.push({ label, status: msg.status });
         break;
       }
     }
   }
 
-  startJob(label: string): { id: string; signal: AbortSignal } {
+  /** `batch` is what it was asked for with: the turn. */
+  startJob(label: string, batch: string): { id: string; signal: AbortSignal } {
     const id = randomUUID();
     const abort = new AbortController();
     this.jobs.set(id, {
-      id,
-      kind: "tool",
       label: redactSecrets(label),
+      batch,
       startedAt: Date.now(),
       abort,
     });
@@ -184,8 +198,7 @@ export class BackgroundWork {
   finishJob(id: string, result: JobResult): boolean {
     const job = this.jobs.get(id);
     if (!job) return false;
-    this.jobs.delete(id);
-    this.reports.push({ ...result, id, label: job.label });
+    job.result = result;
     this.onChange(this.list());
     return true;
   }
@@ -193,25 +206,41 @@ export class BackgroundWork {
   /** Stop a job; its name, or null when it isn't running. */
   stopJob(id: string): string | null {
     const job = this.jobs.get(id);
-    if (!job) return null;
+    if (!job || job.result) return null;
     this.jobs.delete(id);
     job.abort.abort();
     this.onChange(this.list());
     return job.label;
   }
 
-  /** What the agent should hear now. Jobs started together are told together:
-   *  nothing until the last one is done. */
+  /** What the agent should hear now: every batch with nothing left running,
+   *  in the order asked. */
   takeReports(): JobReport[] {
-    if (this.jobs.size) return [];
-    const reports = this.reports;
-    this.reports = [];
+    const running = new Set(
+      [...this.jobs.values()].filter((j) => !j.result).map((j) => j.batch),
+    );
+    const reports = this.finished((job) => !running.has(job.batch));
+    for (const { id } of reports) this.jobs.delete(id);
+    if (reports.length) this.onChange(this.list());
     return reports;
+  }
+
+  private finished(which: (job: RunningJob) => boolean): JobReport[] {
+    return [...this.jobs].flatMap(([id, job]) =>
+      job.result && which(job) ? [{ id, label: job.label, ...job.result }] : [],
+    );
   }
 
   /** Reports an earlier process of this session didn't get to tell. */
   addReports(reports: JobReport[]): void {
-    this.reports.unshift(...reports);
+    for (const { id, label, ...result } of reports)
+      this.jobs.set(id, {
+        label,
+        batch: id,
+        startedAt: Date.now(),
+        abort: new AbortController(),
+        result,
+      });
   }
 
   /** The Stop hook's list of everything scheduled to wake this session. */
@@ -267,7 +296,7 @@ export class BackgroundWork {
   takeWakeReason(now = Date.now()): string {
     const outcomes = this.outcomes;
     this.outcomes = [];
-    if (outcomes.length) return outcomes.join(", ");
+    if (outcomes.length) return outcomesLine(outcomes);
     const isDue = (s: Scheduled) =>
       !!s.nextAt && s.nextAt - EARLY_FIRE_MS <= now;
     if (this.scheduled.some(isDue)) {
@@ -292,13 +321,12 @@ export class BackgroundWork {
   /** The process is gone, and everything it ran with it. Returns the reports
    *  of jobs that did finish. */
   clear(): JobReport[] {
-    const { reports } = this;
+    const reports = this.finished(() => true);
     if (!this.pending) return reports;
     this.tasks.clear();
     this.scheduled = [];
     for (const job of this.jobs.values()) job.abort.abort();
     this.jobs.clear();
-    this.reports = [];
     this.onChange([]);
     return reports;
   }

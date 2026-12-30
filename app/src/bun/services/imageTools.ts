@@ -81,7 +81,7 @@ export function buildGenerateImageTool(
     "generate_image",
     `Generate one image from a text prompt and show it to the user in the chat. Write a complete, specific prompt: subject, style, composition, lighting, any text to render (quoted exactly). ${
       startJob
-        ? "Runs in the background: it returns at once, the image appears in the chat by itself, and you are notified when it is ready (10–60 seconds). Don't wait or check for it."
+        ? "Runs in the background: it returns at once, and you are notified when the image is ready (10–60 seconds); it is shown in the chat then. Images started in the same turn are shown together, once all are done. Don't wait or check for it."
         : "Takes 10–60 seconds."
     }`,
     {
