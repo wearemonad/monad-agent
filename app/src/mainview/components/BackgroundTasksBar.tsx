@@ -43,7 +43,9 @@ function Bar({
   return (
     <section
       aria-label="Background work"
-      className="pointer-events-auto mx-3 rounded-t-xl border border-b-0 border-border bg-popover text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 ease-out"
+      // Inset by the composer's corner radius (see ChatPane), so the sides
+      // meet its flat top edge: any wider and they end above the curve.
+      className="pointer-events-auto mx-[calc(var(--radius-lg)+--spacing(3))] rounded-t-xl border border-b-0 border-border bg-popover text-xs text-muted-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 ease-out"
     >
       <div className="flex h-8 items-center gap-2 px-3">
         <TaskIcon task={tasks.find(isRunning) ?? tasks[0]!} />
