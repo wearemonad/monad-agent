@@ -46,3 +46,23 @@ export function servableImagePath(
   }
   return null;
 }
+
+/** Copy images into `folder` under names no file there has yet. Returns the
+ *  copies' paths, in order; throws when one can't be written. */
+export function copyImagesTo(
+  images: string[],
+  folder: string,
+  now = new Date(),
+): string[] {
+  fs.mkdirSync(folder, { recursive: true });
+  const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  return images.map((image) => {
+    const ext = path.extname(image);
+    let target = path.join(folder, `monad-image-${stamp}${ext}`);
+    for (let n = 2; fs.existsSync(target); n++) {
+      target = path.join(folder, `monad-image-${stamp}-${n}${ext}`);
+    }
+    fs.copyFileSync(image, target, fs.constants.COPYFILE_EXCL);
+    return target;
+  });
+}

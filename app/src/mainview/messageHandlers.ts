@@ -39,16 +39,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
   async function closeLostRuns() {
     // Only runs bun has started (run-started seen): one the webview just
     // sent may not have reached bun yet.
-    const { threads, runningSessions } = store();
-    const started = new Set(Object.values(runningSessions));
-    const running = Object.values(threads)
-      .filter(
-        (t) => t.runState === "running" && started.has(t.activeRunId ?? ""),
-      )
-      .map((t) => ({
-        runId: t.activeRunId as string,
-        sessionId: t.resumeSessionId,
-      }));
+    const running = Object.entries(store().runningSessions).map(
+      ([sessionId, runId]) => ({ runId, sessionId }),
+    );
     if (!running.length) return;
     const answer = await deps
       .liveRuns(running.map((r) => r.runId))
@@ -93,6 +86,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
     inboxChanged: ({ files }) => store().setInbox(files),
     ingestChanged: (status) => store().setIngest(status),
     backgroundChanged: ({ run }) => store().setBackgroundRun(run),
+    backgroundTasksChanged: ({ sessionId, tasks }) =>
+      store().setBackgroundTasks(sessionId, tasks),
     outboxChanged: ({ files }) => store().setOutbox(files),
     reviewChanged: ({ items }) => store().setReview(items),
     healthChanged: ({ issues }) => store().setHealth(issues),

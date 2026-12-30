@@ -2,11 +2,23 @@
 // The webview never sees raw SDK message types — only these.
 
 import type { ImageProviderId, ImageSource } from "./images";
+import type {
+  BackgroundTask,
+  BackgroundTasksBySession,
+} from "./backgroundTasks";
 import type { PerfReport } from "./perf";
 import type { GraphBackfillStatus, KnowledgeGraphView } from "./knowledgeGraph";
 
 export type AgentStreamEvent =
-  | { kind: "run-started"; runId: string; sessionId: string; model?: string }
+  | {
+      kind: "run-started";
+      runId: string;
+      sessionId: string;
+      model?: string;
+      /** Set when nobody sent a message: the agent started this Turn itself
+       *  because background work ended or a check-in was due. Says why. */
+      wake?: string;
+    }
   | { kind: "text"; runId: string; text: string }
   | { kind: "thinking"; runId: string; text: string }
   /** Incremental slice of the assistant text/thinking block currently being
@@ -117,6 +129,12 @@ export type PermissionRequest = {
   /** False when "always allow" couldn't cover this call anyway (a file
    *  outside the workspace), so the card doesn't offer it. */
   canAlwaysAllow: boolean;
+  /** The thread that asks, for requests made while none of its runs is on
+   *  (a background subagent at work). */
+  sessionId?: string;
+  /** Asked by a background subagent: still waiting when the run it was
+   *  launched from ends. */
+  outlivesRun?: boolean;
 };
 
 /** What produced a thread. Absent = a normal interactive chat. Recorded by the
@@ -159,6 +177,8 @@ export type SidebarSnapshot = {
   health: HealthIssue[];
   ingest: IngestStatus;
   background: BackgroundRunInfo | null;
+  /** What agents left running in their threads (every workspace). */
+  tasks: BackgroundTasksBySession;
 };
 
 /** A workspace skill, parsed from .claude/skills/<name>/SKILL.md frontmatter. */
@@ -585,6 +605,8 @@ export type ChatItem =
     }
   | { type: "error"; text: string }
   | { type: "info"; text: string }
+  /** The agent came back by itself: why ("“Crop scan” finished"). */
+  | { type: "wake"; text: string }
   /** The Claude CLI's login expired mid-run — rendered as a sign-in card
    *  (browser + paste-code flow) so the user can recover without a terminal. */
   | { type: "login-needed"; text: string }
@@ -622,6 +644,12 @@ export type MonadRPC = {
         response: { runId: string } | { error: string };
       };
       abortRun: { params: { runId: string }; response: { ok: boolean } };
+      /** Stop one piece of a thread's background work (or cancel a scheduled
+       *  check-in). ok is false when it had already ended. */
+      stopBackgroundTask: {
+        params: { sessionId: string; taskId: string };
+        response: { ok: boolean; error?: string };
+      };
       /** Which of these runs are still in flight — after a lost streamBatch,
        *  the webview ends the others itself (their end may have been lost). */
       liveRuns: { params: { runIds: string[] }; response: { live: string[] } };
@@ -1049,6 +1077,14 @@ export type MonadRPC = {
         params: { path: string };
         response: { savedPath?: string; error?: string };
       };
+      /** Copy generated images straight into Downloads, without a dialog.
+       *  `saved` has the copies' paths; images gone from disk are left out. */
+      downloadChatImages: {
+        params: { paths: string[] };
+        response: { saved: string[]; error?: string };
+      };
+      /** Show a downloaded image in Finder. */
+      revealDownload: { params: { path: string }; response: { ok: boolean } };
       /** Native file chooser for the composer's + button (the webview has
        *  no file-input support). Any file type; picked files are copied into
        *  the workspace's attachments like pasted ones, at most `max` taken.
@@ -1181,7 +1217,9 @@ export type MonadRPC = {
     messages: {
       streamBatch: StreamBatch;
       permissionRequest: PermissionRequest;
-      /** Waiting requests a new always-allow rule answered: drop their cards. */
+      /** Waiting requests that ended without a click on their card (a new
+       *  always-allow rule covered them, they timed out, or whoever asked is
+       *  gone): drop the cards. */
       permissionsSettled: { requestIds: string[] };
       workspaceChanged: { id: string };
       workspacesUpdated: { workspaces: WorkspaceInfo[] };
@@ -1200,6 +1238,8 @@ export type MonadRPC = {
       ingestChanged: IngestStatus;
       /** A background run (any kind) started or finished in the active workspace. */
       backgroundChanged: { run: BackgroundRunInfo | null };
+      /** A thread's background work changed: its whole current list. */
+      backgroundTasksChanged: { sessionId: string; tasks: BackgroundTask[] };
       outboxChanged: { files: OutboxFile[] };
       /** The ingest review queue changed (a run finished, or an item was resolved). */
       reviewChanged: { items: ReviewItem[] };

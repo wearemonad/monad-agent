@@ -28,8 +28,16 @@
   <dd class="avoid">Avoid: chat, conversation, session (in user-facing language)</dd>
 
   <dt>Turn</dt>
-  <dd>One person-to-agent cycle within a Thread: a person's message and everything the agent does in response until it finishes.</dd>
+  <dd>One person-to-agent cycle within a Thread: a person's message and everything the agent does in response until it finishes. A Wake is the one kind of Turn no message starts.</dd>
   <dd class="avoid">Avoid: run, exchange, request</dd>
+
+  <dt>Background work</dt>
+  <dd>What an agent leaves going in a Thread after its Turn ends: a command, a subagent, an image being made, or a check-in it scheduled for itself. The Session stays up until it ends.</dd>
+  <dd class="avoid">Avoid: background run (that is Monad's own ingest, scheduled job or meeting prep)</dd>
+
+  <dt>Wake</dt>
+  <dd>A Turn no person started: background work ended or a check-in came due, and the agent follows up.</dd>
+  <dd class="avoid">Avoid: callback, poll</dd>
 
   <dt>Session</dt>
   <dd>The agent provider's runtime attached to a Thread. A Session can be stopped and resumed without affecting the Thread.</dd>

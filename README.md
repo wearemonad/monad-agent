@@ -68,7 +68,7 @@ Never share one subscription across people or put Monad Agent behind a server.
 
 ## Image generation
 
-Ask for a picture in any chat and the agent generates it through its `generate_image` tool. The image appears inline, where you can open or save it.
+Ask for a picture in any chat and the agent generates it through its `generate_image` tool. The image appears inline, where you can open or download it. Several made together can be downloaded all at once.
 
 - **Default: gpt-image through Codex.** With no image API key set, Monad Agent uses the **Codex CLI installed on your machine** and your ChatGPT sign-in. Install it with `npm i -g @openai/codex`, then run `codex login`. Images count toward your ChatGPT plan's Codex usage limits.
 - **Your own API key.** In **Settings → Image models**, add a key for OpenAI (gpt-image), Google Gemini (Nano Banana), fal.ai or OpenRouter. Once a key is set, that provider is used instead of Codex. With several keys, pick the default there, and optionally change each provider's model. Keys are stored in the macOS Keychain.

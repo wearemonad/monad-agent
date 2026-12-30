@@ -51,6 +51,9 @@ export function makeInputQueue(): {
   };
 }
 
+/** Why a session ended when the app quit under it (see onEnd). */
+export const QUITTING = new Error("Monad is quitting.");
+
 /** What a live session needs from its owner (AgentService), which keeps
  *  everything SDK-specific: options, normalization, events. */
 export interface SessionSpec {
@@ -173,7 +176,7 @@ export class AgentSessions extends Context.Service<
                       Exit.isSuccess(exit)
                         ? undefined
                         : Cause.hasInterruptsOnly(exit.cause)
-                          ? new Error("Monad is quitting.")
+                          ? QUITTING
                           : Cause.squash(exit.cause),
                     );
                   }),

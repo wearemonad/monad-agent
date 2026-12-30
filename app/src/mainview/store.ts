@@ -7,6 +7,10 @@ import {
 } from "./lib/keepIfEqual";
 import type { SectionId } from "./threadGroups";
 import type {
+  BackgroundTask,
+  BackgroundTasksBySession,
+} from "../shared/backgroundTasks";
+import type {
   AgentStreamEvent,
   BackgroundRunInfo,
   ChatItem,
@@ -47,6 +51,8 @@ function loadIds(key: string): string[] {
 function saveUnread(ids: string[]) {
   localStorage.setItem(UNREAD_KEY, JSON.stringify(ids));
 }
+
+export type ImageItem = Extract<ChatItem, { type: "image" }>;
 
 export type RunState = "idle" | "running";
 
@@ -149,6 +155,20 @@ export function activeThread(s: {
   return s.threads[s.activeThreadId];
 }
 
+/** The permission requests one Thread shows: those of its runs, and those of
+ *  its background subagents, which may ask while no run is on. */
+export function permissionsFor(
+  s: Pick<MonadState, "permissionQueue" | "runThreads" | "threads">,
+  threadId: string,
+): PermissionRequest[] {
+  const sessionId = s.threads[threadId]?.resumeSessionId;
+  return s.permissionQueue.filter(
+    (r) =>
+      s.runThreads[r.runId] === threadId ||
+      (!!r.sessionId && r.sessionId === sessionId),
+  );
+}
+
 /** Read the visible Thread: `useActiveThread((t) => t.items)`. */
 export function useActiveThread<T>(selector: (t: ThreadState) => T): T {
   return useStore((s) => selector(activeThread(s)));
@@ -175,6 +195,9 @@ type MonadState = {
    *  spinner/needs-input source. */
   runningSessions: Record<string, string>;
   permissionQueue: PermissionRequest[];
+  /** What the agent left running in each session (sessions with nothing are
+   *  absent) — the chat lists it, the sidebar marks the thread. */
+  backgroundTasks: BackgroundTasksBySession;
   sessions: SessionSummary[];
   /** Threads for every workspace, keyed by workspace id (sidebar tree). */
   allSessions: Record<string, SessionSummary[]>;
@@ -235,6 +258,8 @@ type MonadState = {
     error?: string;
   } | null;
   knowledgeOpen: boolean;
+  /** The image viewer: a gallery's images and which one it opened on. */
+  viewedImages: { images: ImageItem[]; index: number } | null;
   /** About dialog (opened from the native app menu). */
   aboutOpen: boolean;
   /** Doc to auto-open when the knowledge modal opens (clickable citations). */
@@ -276,6 +301,8 @@ type MonadState = {
   applyDriveEvent: (e: DriveEvent) => void;
   enqueuePermission: (req: PermissionRequest) => void;
   removePermission: (requestId: string) => void;
+  /** Replace one session's background work (bun sends the full list). */
+  setBackgroundTasks: (sessionId: string, tasks: BackgroundTask[]) => void;
   newChat: () => void;
   /** Show a Thread that's already in memory (loaded or loading) — no RPC,
    *  no copying: only activeThreadId changes. False when it isn't in memory. */
@@ -342,6 +369,8 @@ type MonadState = {
   setKnowledgePaths: (paths: string[]) => void;
   openArtifact: (id: string, version?: number) => void;
   closeArtifactPanel: () => void;
+  openImages: (images: ImageItem[], index: number) => void;
+  closeImages: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
   bumpGmailDrafts: () => void;
@@ -465,7 +494,13 @@ function reduceThread(
       // adopt the session id immediately so the thread highlights in the
       // sidebar and follow-ups resume the same session
       return {
+        // The webview marks its own runs running as it sends them; one the
+        // agent started, or one that waited behind it, starts here.
+        runState: "running",
         activeRunId: e.runId || t.activeRunId,
+        ...(e.wake
+          ? { items: [...t.items, { type: "wake", text: e.wake }] }
+          : {}),
         statusLine: e.model ? "" : "running",
         runModel: e.model || null,
         resumeSessionId: e.sessionId || t.resumeSessionId,
@@ -579,6 +614,27 @@ function reduceThread(
   }
 }
 
+/** Route a run the agent started to its session's Thread. One that isn't in
+ *  memory gets a placeholder route: the sidebar still follows the run, and
+ *  opening the Thread takes the run over (startThreadLoad). */
+function adoptWake(
+  s: MonadState,
+  runId: string,
+  sessionId: string,
+): Pick<MonadState, "runThreads" | "threads"> {
+  const id = threadIdFor(s, sessionId);
+  const t = id ? s.threads[id] : undefined;
+  return {
+    runThreads: { ...s.runThreads, [runId]: id ?? `unloaded:${sessionId}` },
+    // Its history is loading and may already hold part of this run: read it
+    // again from disk when the run ends.
+    threads:
+      id && t && !t.loaded
+        ? { ...s.threads, [id]: { ...t, stale: true } }
+        : s.threads,
+  };
+}
+
 /** One stream event's effect on the store: its Thread's transitions (routed
  *  by runId, visible or not) plus the cross-thread bookkeeping. Null when
  *  the event has nowhere to land. `resync` names a stale Thread's session
@@ -587,6 +643,13 @@ function stepEvent(
   s: MonadState,
   e: AgentStreamEvent,
 ): { patch: Partial<MonadState>; resync?: string } | null {
+  // The agent came back by itself: nobody registered this run, so its
+  // session names the Thread.
+  if (e.kind === "run-started" && e.wake && !s.runThreads[e.runId]) {
+    const adopted = adoptWake(s, e.runId, e.sessionId);
+    const step = stepEvent({ ...s, ...adopted }, e);
+    return { patch: { ...adopted, ...step?.patch } };
+  }
   const runId = e.runId;
   // Route by the run's own thread. Unknown runId = a run this UI never
   // started or one already finished — its stragglers have nowhere to land.
@@ -603,7 +666,10 @@ function stepEvent(
   if (ended) {
     // A run that ended can no longer be answered — drop its stale cards,
     // its sidebar spinner, and (last event by contract) its routing entry.
-    global.permissionQueue = s.permissionQueue.filter((r) => r.runId !== runId);
+    // A background subagent goes on, and still waits.
+    global.permissionQueue = s.permissionQueue.filter(
+      (r) => r.runId !== runId || r.outlivesRun,
+    );
     const running = { ...s.runningSessions };
     for (const [sid, rid] of Object.entries(running)) {
       if (rid === runId) delete running[sid];
@@ -651,6 +717,7 @@ export const useStore = create<MonadState>((set, get) => ({
   runThreads: {},
   runningSessions: {},
   permissionQueue: [],
+  backgroundTasks: {},
   sessions: [],
   allSessions: {},
   searchQuery: "",
@@ -679,6 +746,7 @@ export const useStore = create<MonadState>((set, get) => ({
   claudeAuth: null,
   claudeLoginResult: null,
   knowledgeOpen: false,
+  viewedImages: null,
   aboutOpen: false,
   knowledgeInitialPath: null,
   knowledgePaths: [],
@@ -754,6 +822,23 @@ export const useStore = create<MonadState>((set, get) => ({
       ),
     })),
 
+  setBackgroundTasks: (sessionId, tasks) =>
+    set((s) => {
+      const backgroundTasks = { ...s.backgroundTasks };
+      if (tasks.length) {
+        backgroundTasks[sessionId] = tasks;
+        return { backgroundTasks };
+      }
+      delete backgroundTasks[sessionId];
+      return {
+        backgroundTasks,
+        // No subagent left to answer.
+        permissionQueue: s.permissionQueue.filter(
+          (r) => !(r.outlivesRun && r.sessionId === sessionId),
+        ),
+      };
+    }),
+
   newChat: () => {
     // Leaving a running thread doesn't abort it — the run keeps streaming
     // into its own Thread, and the sidebar spinner tracks it.
@@ -792,12 +877,23 @@ export const useStore = create<MonadState>((set, get) => ({
     if (get().switchToThread(sessionId)) return;
     get().markRead(sessionId);
     const id = uid();
-    set((s) => ({
-      ...activate(s, id, {
-        ...s.threads,
-        [id]: emptyThread(carriedWindow(s), sessionId, false),
-      }),
-    }));
+    set((s) => {
+      const t = emptyThread(carriedWindow(s), sessionId, false);
+      // The agent is back at work in it (see adoptWake): join that run. What
+      // it wrote so far comes with the history, the rest streams; the end
+      // reloads it whole.
+      const runId = s.runningSessions[sessionId];
+      const joins = !!runId && !s.threads[s.runThreads[runId] ?? ""];
+      return {
+        ...activate(s, id, {
+          ...s.threads,
+          [id]: joins
+            ? { ...t, runState: "running", activeRunId: runId, stale: true }
+            : t,
+        }),
+        ...(joins ? { runThreads: { ...s.runThreads, [runId]: id } } : {}),
+      };
+    });
     // Boot the agent session while the history loads.
     prewarmHandler(sessionId);
   },
@@ -923,6 +1019,9 @@ export const useStore = create<MonadState>((set, get) => ({
     st.setInbox(snap.inbox);
     st.setIngest(snap.ingest);
     st.setBackgroundRun(snap.background);
+    set((s) => ({
+      backgroundTasks: keepIfEqual(s.backgroundTasks, snap.tasks),
+    }));
     st.setOutbox(snap.outbox);
     st.setSkills(snap.skills);
     st.setKnowledgePaths(snap.knowledgePaths);
@@ -1043,6 +1142,8 @@ export const useStore = create<MonadState>((set, get) => ({
         ? { knowledgeOpen }
         : { knowledgeOpen, knowledgeInitialPath: null },
     ),
+  openImages: (images, index) => set({ viewedImages: { images, index } }),
+  closeImages: () => set({ viewedImages: null }),
   setAboutOpen: (aboutOpen) => set({ aboutOpen }),
   openKnowledgeAt: (knowledgeInitialPath) =>
     set({ knowledgeOpen: true, knowledgeInitialPath }),

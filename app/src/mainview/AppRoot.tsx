@@ -8,6 +8,7 @@ import { zoomIn, zoomOut, zoomReset } from "./lib/zoom";
 import { useStore } from "./store";
 import { ChatPane } from "./components/ChatPane";
 import { ArtifactPanel } from "./components/ArtifactPanel";
+import { ImageViewer } from "./components/ImageGallery";
 import { Sidebar } from "./components/Sidebar";
 import { FileDropOverlay } from "./components/FileDropOverlay";
 import { SettingsPage } from "./components/SettingsPage";
@@ -241,6 +242,7 @@ export default function AppRoot() {
       <FileDropOverlay />
       <KnowledgeModal />
       <AboutDialog />
+      <ImageViewer />
     </div>
   );
 }

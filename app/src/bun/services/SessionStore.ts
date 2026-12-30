@@ -19,9 +19,11 @@ import {
   stripOuterFence,
 } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
+import { wakeFromTranscript } from "../../shared/backgroundTasks";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
 import { GENERATE_IMAGE_TOOL, parseImageToolResult } from "../../shared/images";
 import {
+  forgetCancelledCheckIns,
   forgetSessionKind,
   forgetSessionOwner,
   forgetSessionOwners,
@@ -284,6 +286,7 @@ export class SessionStore {
       await deleteSession(sessionId, { dir: cwd });
       forgetSessionKind(cwd, sessionId);
       forgetSessionOwner(cwd, sessionId);
+      forgetCancelledCheckIns(cwd, sessionId);
       return true;
     } catch {
       return false;
@@ -377,7 +380,13 @@ export class SessionStore {
         const role = m?.role ?? msg.type;
         const content = m?.content;
         if (typeof content === "string") {
-          if (isVisibleReplayText(content)) {
+          const wake = role === "user" ? wakeFromTranscript(content) : null;
+          if (wake) {
+            items.push({ type: "wake", text: wake });
+            for (const note of content.split("</task-notification>"))
+              for (const img of parseImageToolResult(note))
+                items.push({ type: "image", ...img });
+          } else if (isVisibleReplayText(content)) {
             items.push(
               role === "user"
                 ? { type: "user", text: withoutUltrathink(content) }

@@ -61,6 +61,7 @@ import { ARTIFACTS_SERVER } from "../shared/artifacts";
 import { buildEmailToolsServer } from "./services/emailTools";
 import {
   CHAT_IMAGE_TYPES,
+  copyImagesTo,
   monadImagesDir,
   servableImagePath,
 } from "./services/chatImages";
@@ -158,6 +159,7 @@ import {
   makeAppRuntime,
 } from "./runtime/AppRuntime";
 import { backgroundLoops, type LoopSpec } from "./runtime/BackgroundLoops";
+import type { StartJob } from "./services/BackgroundWork";
 import { BackgroundRuns } from "./services/BackgroundRuns";
 import { schedulerLoops } from "./services/SchedulerLoop";
 import { PerfMonitor } from "./services/PerfMonitor";
@@ -430,8 +432,20 @@ const broker = new PermissionBroker(
   (req) => {
     streamOut.flush();
     send()?.permissionRequest(req);
+    // Nobody is waiting at a chat the agent came back to by itself, and an
+    // unanswered request is denied after a few minutes.
+    const run = interactiveRuns.get(req.runId);
+    if (run?.wake || req.outlivesRun) {
+      const ws = workspaces.get(broker.workspaceIdOf(req.requestId) ?? "");
+      notify(ws?.name ?? "Monad", `Needs your OK to use ${req.toolName}`, {
+        quietWhenFocused: true,
+      });
+    }
   },
-  { run: (effect) => appRuntime.runPromise(effect) },
+  {
+    run: (effect) => appRuntime.runPromise(effect),
+    onDropped: (id) => send()?.permissionsSettled({ requestIds: [id] }),
+  },
 );
 
 /** After an always-allow change: answer the waiting calls it covers. */
@@ -506,7 +520,7 @@ const imageGeneration = appRuntime.runSync(Effect.service(ImageGeneration));
 /** generate_image's backend: one request through ImageGeneration, settled
  *  into images or the sentence the user should read. Bounded, so a wedged
  *  provider can't hold the agent's turn forever. */
-const generateImage: GenerateImage = (req) =>
+const generateImage: GenerateImage = (req, signal) =>
   appRuntime.runPromise(
     imageGeneration.generate(req).pipe(
       Effect.timeoutOrElse({
@@ -534,6 +548,7 @@ const generateImage: GenerateImage = (req) =>
         ),
       ),
     ),
+    { signal }, // stopping the image interrupts the request
   );
 
 const drive = new GoogleDriveService(
@@ -619,6 +634,7 @@ function buildMcpServers(
   workspaceId: string,
   workspacePath: string,
   env: Record<string, string>,
+  startJob?: StartJob,
 ): Record<string, McpServerConfig> {
   const servers: Record<string, McpServerConfig> = {};
   try {
@@ -657,7 +673,7 @@ function buildMcpServers(
   // artifacts/), the inline email-draft card, and long-term memory recall.
   servers[ARTIFACTS_SERVER] = buildArtifactToolsServer(workspacePath);
   servers[EMAIL_SERVER] = buildEmailToolsServer();
-  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage);
+  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage, startJob);
   servers[MEMORY_SERVER] = buildMemoryToolsServer(workspacePath, {
     index: memoryIndex,
     sync: () => syncMemory(workspaceId, workspacePath),
@@ -900,6 +916,8 @@ const interactiveRuns = new Map<
     workspaceId: string;
     workspacePath: string;
     promptSnippet: string;
+    /** The agent started this run itself: why (promptSnippet is unused). */
+    wake?: string;
     /** Known from the start when resuming; from run-started otherwise. */
     sessionId?: string;
   }
@@ -1174,6 +1192,21 @@ function handleMemoryReviewEvent(event: AgentStreamEvent): boolean {
   return true;
 }
 
+/** The notification for a finished chat run. A reply that left work running
+ *  isn't "done" — the agent will be back. */
+function runDoneMessage(
+  ctx: { promptSnippet: string; wake?: string },
+  sessionId: string,
+): string {
+  if (ctx.wake) return `${ctx.wake}. There’s an update in the thread.`;
+  const running = (agent.backgroundTasks()[sessionId] ?? []).filter(
+    (t) => t.kind !== "scheduled" && !t.outcome,
+  );
+  return running.length
+    ? `Still working in the background: ${running.map((t) => t.label).join(", ")}`
+    : `Done: “${ctx.promptSnippet}”`;
+}
+
 /** Every agent stream event — Claude and Codex runs alike — goes through
  *  here on its way to the webview. */
 function routeAgentEvent(event: AgentStreamEvent): void {
@@ -1203,7 +1236,7 @@ function routeAgentEvent(event: AgentStreamEvent): void {
       pushActiveLists();
       const wsName = workspaces.get(ctx.workspaceId)?.name ?? "Monad";
       if (event.kind === "run-finished") {
-        notify(wsName, `Done: “${ctx.promptSnippet}”`, {
+        notify(wsName, runDoneMessage(ctx, event.sessionId), {
           quietWhenFocused: true,
         });
         captureInteractiveRun(event.runId, event.sessionId, ctx);
@@ -1243,6 +1276,13 @@ function systemPromptAppend(
       `The user has switched these skills OFF — do not use them: ${off.join(", ")}.`,
     );
   }
+  // Codex runs one process per Turn: whatever it leaves running is orphaned
+  // and nothing can start a Turn for it. (Claude Sessions do come back.)
+  if (engine === "OpenAI") {
+    parts.push(
+      "Nothing you start keeps working for you after your reply ends, and you can't be woken up later. Wait for commands to finish before you reply, and never promise to report back on your own.",
+    );
+  }
   // Briefing delivery (thread only — no Gmail draft) and the Suggested
   // focus toggle ride the system prompt, never the user-editable skill file.
   parts.push(
@@ -1272,6 +1312,25 @@ const agent = new AgentService(
   {
     backgroundRuns,
     sessions: appRuntime.runSync(Effect.service(AgentSessions)),
+    onTasksChanged: (sessionId, tasks) =>
+      send()?.backgroundTasksChanged({ sessionId, tasks }),
+    // A run the user didn't send is still a chat run: it notifies, is
+    // captured to memory, and counts as streaming like any other.
+    onWake: ({ runId, workspaceId, workspacePath, sessionId, reason }) => {
+      interactiveRuns.set(runId, {
+        workspaceId,
+        workspacePath,
+        promptSnippet: "",
+        wake: reason,
+        sessionId,
+      });
+      foreground.turnStarted(runId);
+    },
+    onWorkLost: ({ workspaceId, labels }) =>
+      notify(
+        workspaces.get(workspaceId)?.name ?? "Monad",
+        `Background work was cut short: ${labels.join(", ")}`,
+      ),
     ...(fakeAgentThreads
       ? {
           fake: {
@@ -1346,6 +1405,8 @@ function generatedImagePath(file: string): string | null {
     monadImagesDir(),
   ]);
 }
+
+const downloadsDir = () => path.join(os.homedir(), "Downloads");
 
 /** Loopback server for generated images — started on first use. */
 let imageServer: ChatImageServer | null = null;
@@ -2047,6 +2108,13 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
       abortRun: ({ runId }) => ({
         ok: agent.abortRun(runId) || codexAgent.abortRun(runId),
       }),
+      stopBackgroundTask: async ({ sessionId, taskId }) => {
+        try {
+          return { ok: await agent.stopBackgroundTask(sessionId, taskId) };
+        } catch (e) {
+          return { ok: false, error: String((e as Error).message ?? e) };
+        }
+      },
       liveRuns: ({ runIds }) => ({
         live: runIds.filter(
           (r) => agent.isTurnActive(r) || codexAgent.isTurnActive(r),
@@ -2130,6 +2198,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
           health: lastHealth,
           ingest: ingestStatus(),
           background: backgroundRunInfo(),
+          tasks: agent.backgroundTasks(),
         };
       },
       getSessionHistory: async ({ sessionId }) => {
@@ -2149,6 +2218,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
       },
       deleteSession: async ({ sessionId }) => {
         const ws = activeWs();
+        agent.closeSessions({ workspaceId: ws.id, sessionId });
         const ok = codexThreads.has(ws.path, sessionId)
           ? codexThreads.remove(ws.path, sessionId)
           : await sessions.remove(ws.path, sessionId);
@@ -2219,6 +2289,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         }
       },
       removeWorkspace: ({ id }) => {
+        agent.closeSessions({ workspaceId: id });
         drive.disconnect(id); // clear tokens for unregistered workspaces
         void wsEnv.deleteAll(id); // and Settings-entered credentials
         const ok = workspaces.remove(id);
@@ -2240,6 +2311,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         const blocked = workspaces.deleteBlockedReason(id);
         if (blocked) return { ok: false, error: blocked };
 
+        agent.closeSessions({ workspaceId: id });
         // Trash first, unregister second. The other order would drop the
         // registry entry and leave an orphaned folder if the move failed.
         try {
@@ -3035,7 +3107,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         if (!real) return { error: "Image not found." };
         const [folder] = (
           await Utils.openFileDialog({
-            startingFolder: path.join(os.homedir(), "Downloads"),
+            startingFolder: downloadsDir(),
             canChooseFiles: false,
             canChooseDirectory: true,
             allowsMultipleSelection: false,
@@ -3043,21 +3115,39 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         ).filter(Boolean);
         if (!folder) return {};
         try {
-          const ext = path.extname(real);
-          const stamp = new Date()
-            .toISOString()
-            .slice(0, 19)
-            .replace(/[:T]/g, "-");
-          let target = path.join(folder, `monad-image-${stamp}${ext}`);
-          for (let n = 2; fs.existsSync(target); n++) {
-            target = path.join(folder, `monad-image-${stamp}-${n}${ext}`);
-          }
-          fs.copyFileSync(real, target);
-          Utils.showItemInFolder(target);
+          const [target] = copyImagesTo([real], folder);
+          Utils.showItemInFolder(target!);
           return { savedPath: target };
         } catch (e) {
           return { error: String((e as Error).message ?? e) };
         }
+      },
+      downloadChatImages: ({ paths }) => {
+        const found = paths
+          .map(generatedImagePath)
+          .filter((p): p is string => p !== null);
+        if (found.length === 0) return { saved: [], error: "Image not found." };
+        try {
+          return { saved: copyImagesTo(found, downloadsDir()) };
+        } catch (e) {
+          // macOS asks once whether Monad may use Downloads; this is a "no".
+          const refused = ["EPERM", "EACCES"].includes(
+            (e as NodeJS.ErrnoException).code ?? "",
+          );
+          return {
+            saved: [],
+            error: refused
+              ? "Monad isn't allowed to use your Downloads folder. Turn it on in System Settings → Privacy & Security → Files & Folders."
+              : String((e as Error).message ?? e),
+          };
+        }
+      },
+      revealDownload: ({ path: file }) => {
+        // The path comes from the webview: only something in Downloads.
+        if (path.dirname(file) !== downloadsDir() || !fs.existsSync(file))
+          return { ok: false };
+        Utils.showItemInFolder(file);
+        return { ok: true };
       },
       pickChatFiles: async ({ max }) => {
         const paths = (

@@ -94,8 +94,10 @@ describe("PermissionBroker timeout", () => {
   test("an unanswered request is denied after five minutes, and forgotten", async () => {
     const rt = ManagedRuntime.make(TestClock.layer());
     const pushed: PermissionRequest[] = [];
+    const dropped: string[] = [];
     const broker = new PermissionBroker((req) => pushed.push(req), {
       run: (effect) => rt.runPromise(effect),
+      onDropped: (id) => dropped.push(id),
     });
     let answer: boolean | undefined;
     void broker.ask("run-1", "Bash", { command: "ls" }, "ws").then((a) => {
@@ -108,6 +110,7 @@ describe("PermissionBroker timeout", () => {
     await rt.runPromise(TestClock.adjust(1));
     await Bun.sleep(1);
     expect(answer).toBe(false);
+    expect(dropped).toEqual([pushed[0]!.requestId]); // its card goes away
     expect(broker.workspaceIdOf(pushed[0]!.requestId)).toBeUndefined();
     expect(broker.respond(pushed[0]!.requestId, true)).toBe(false);
     await rt.dispose();

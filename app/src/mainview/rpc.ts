@@ -188,6 +188,17 @@ export const api = {
     if (run) await request("abortRun", { runId: run.runId });
   },
 
+  /** Stop one piece of a thread's background work. bun pushes the new list;
+   *  a task that had already ended needs no word. */
+  async stopBackgroundTask(sessionId: string, taskId: string) {
+    const res = await request("stopBackgroundTask", { sessionId, taskId });
+    if (res.error)
+      useStore.getState().push({
+        type: "info",
+        text: `Couldn't stop it: ${res.error}`,
+      });
+  },
+
   async respondPermission(requestId: string, allow: boolean, always = false) {
     useStore.getState().removePermission(requestId);
     await request("respondPermission", { requestId, allow, always });
@@ -610,6 +621,12 @@ export const api = {
   },
   async saveChatImage(path: string) {
     return request("saveChatImage", { path });
+  },
+  async downloadChatImages(paths: string[]) {
+    return request("downloadChatImages", { paths });
+  },
+  async revealDownload(path: string) {
+    return request("revealDownload", { path });
   },
   /** Native multi-select file chooser; resolves empty on cancel. */
   async pickChatFiles(max: number) {

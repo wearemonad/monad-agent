@@ -39,6 +39,32 @@ describe("toBlocks", () => {
     expect(card.kind === "item" && card.retryPrompt).toBe("second");
   });
 
+  test("images in a row are one gallery; it grows in place and ends at other content", () => {
+    const image = (name: string): ChatItem => ({
+      type: "image",
+      path: `/i/${name}`,
+      name,
+    });
+    const items: ChatItem[] = [
+      { type: "wake", text: "done" },
+      image("a"),
+      image("b"),
+    ];
+    const before = toBlocks(items);
+    expect(before.map((b) => b.kind)).toEqual(["item", "images"]);
+    const after = toBlocks(
+      [...items, image("c"), { type: "assistant", text: "Here." }, image("d")],
+      before,
+    );
+    expect(
+      after.map((b) =>
+        b.kind === "images" ? b.entries.map((e) => e.name) : b.kind,
+      ),
+    ).toEqual(["item", ["a", "b", "c"], "item", ["d"]]);
+    expect(after[1]!.key).toBe(before[1]!.key);
+    expect(toBlocks(items, before)).toBe(before);
+  });
+
   const tool = (
     id: string,
     pending = false,

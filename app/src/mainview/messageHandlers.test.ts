@@ -186,6 +186,18 @@ describe("webview message handlers", () => {
     expect(s.runningSessions["s-7"]).toBe("turn-7");
   });
 
+  test("a lost end also closes a run the agent started in a Thread not in memory", async () => {
+    useStore.setState({ threads: {}, runThreads: {}, runningSessions: {} });
+    useStore.getState().newChat();
+    const h = harness();
+    h.batch([
+      { kind: "run-started", runId: "w", sessionId: "s-gone", wake: "Done" },
+    ]);
+    h.batch([{ kind: "text", runId: "other", text: "x" }], 1);
+    await Bun.sleep(0);
+    expect(useStore.getState().runningSessions).toEqual({});
+  });
+
   test("a run bun hasn't started yet is not asked about", async () => {
     useStore.setState({ threads: {}, runThreads: {}, runningSessions: {} });
     const h = harness();

@@ -144,6 +144,7 @@ export function ArtifactPanel() {
   // is open so it can't paint on top of the dialog.
   const settingsOpen = useStore((s) => s.settingsOpen);
   const knowledgeOpen = useStore((s) => s.knowledgeOpen);
+  const viewingImages = useStore((s) => s.viewedImages !== null);
   const [tab, setTab] = useState<"preview" | "source">("preview");
   const [copied, setCopied] = useState(false);
 
@@ -166,7 +167,7 @@ export function ArtifactPanel() {
   const version = Math.min(active.version, art.versions.length - 1);
   const content = art.versions[version];
   const Icon = ARTIFACT_ICONS[art.type];
-  const modalOpen = settingsOpen || knowledgeOpen;
+  const modalOpen = settingsOpen || knowledgeOpen || viewingImages;
 
   const step = (delta: number) =>
     useStore.getState().openArtifact(active.id, version + delta);

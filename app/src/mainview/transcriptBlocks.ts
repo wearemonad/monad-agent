@@ -2,15 +2,19 @@ import type { ChatItem } from "../shared/ipc";
 
 type ActivityItem = Extract<ChatItem, { type: "tool" | "thinking" }>;
 
+type ImageItem = Extract<ChatItem, { type: "image" }>;
+
 /** Transcript blocks: consecutive tool calls + reasoning fold into one
- *  activity accordion (keyed by the run's first entry so its open/closed
- *  state survives streaming appends); everything else renders on its own. */
+ *  activity accordion and consecutive images into one gallery (both keyed by
+ *  their first entry, so their state survives streaming appends); everything
+ *  else renders on its own. */
 export type MessageBlock =
   | { kind: "activity"; key: string; entries: ActivityItem[] }
+  | { kind: "images"; key: string; entries: ImageItem[] }
   | {
       kind: "item";
       key: string;
-      item: Exclude<ChatItem, { type: "tool" | "thinking" }>;
+      item: Exclude<ChatItem, { type: "tool" | "thinking" | "image" }>;
       /** For a login-needed card: the user message whose run failed, so
        *  the card can offer to send it again once signed in. */
       retryPrompt?: string;
@@ -18,6 +22,10 @@ export type MessageBlock =
 
 const isActivity = (item: ChatItem | undefined): item is ActivityItem =>
   item?.type === "tool" || item?.type === "thinking";
+
+/** The kind of group an item folds into, if any. */
+const groupOf = (item: ChatItem | undefined): "activity" | "images" | null =>
+  isActivity(item) ? "activity" : item?.type === "image" ? "images" : null;
 
 /** The transcript as blocks. With `prev` (the last result), the unchanged
  *  prefix is reused as-is — each of those blocks is only checked by item
@@ -34,10 +42,11 @@ export function toBlocks(
   let start = 0;
   let lastUserText: string | undefined;
   for (const block of prev) {
-    const size = block.kind === "activity" ? block.entries.length : 1;
+    const size = block.kind === "item" ? 1 : block.entries.length;
     if (!matches(block, items, start)) break;
-    // An activity block followed by another activity item has grown.
-    if (block.kind === "activity" && isActivity(items[start + size])) break;
+    // A group followed by another item of its kind has grown.
+    if (block.kind !== "item" && groupOf(items[start + size]) === block.kind)
+      break;
     if (block.kind === "item" && block.item.type === "user")
       lastUserText = block.item.text;
     reused++;
@@ -49,16 +58,20 @@ export function toBlocks(
   const blocks = prev.slice(0, reused);
   for (let i = start; i < items.length; i++) {
     const item = items[i];
+    const last = blocks.length > reused ? blocks[blocks.length - 1] : undefined;
     if (isActivity(item)) {
-      const last = blocks[blocks.length - 1];
-      if (last?.kind === "activity" && blocks.length > reused)
-        last.entries.push(item);
+      if (last?.kind === "activity") last.entries.push(item);
       else
         blocks.push({
           kind: "activity",
           key: `activity-${i}`,
           entries: [item],
         });
+      continue;
+    }
+    if (item.type === "image") {
+      if (last?.kind === "images") last.entries.push(item);
+      else blocks.push({ kind: "images", key: `images-${i}`, entries: [item] });
       continue;
     }
     if (item.type === "user") lastUserText = item.text;
@@ -86,7 +99,7 @@ function matches(block: MessageBlock, items: ChatItem[], start: number) {
 
 function sameBlock(a: MessageBlock, b: MessageBlock): boolean {
   if (a.key !== b.key) return false;
-  if (a.kind === "activity" && b.kind === "activity")
+  if (a.kind !== "item" && b.kind !== "item")
     return (
       a.entries.length === b.entries.length &&
       a.entries.every((e, k) => e === b.entries[k])

@@ -48,6 +48,51 @@ export function forgetSessionKind(wsPath: string, sessionId: string): void {
   }
 }
 
+/** Scheduled check-ins the user cancelled, per session: check-in id → a hash
+ *  of its prompt. On disk because the CLI brings recurring check-ins back when
+ *  it resumes a session, days later or in another app run. */
+type CancelledCheckIns = Record<string, Record<string, string>>;
+
+const cancelledPath = (wsPath: string) =>
+  path.join(wsPath, ".monad", "cancelled-check-ins.json");
+
+/** Throws when the file is there but can't be read: callers that write must
+ *  not save over cancellations they couldn't see. */
+const readCancelled = (wsPath: string) =>
+  readJsonAtomic<CancelledCheckIns>(cancelledPath(wsPath), () => ({}));
+
+export function cancelledCheckIns(
+  wsPath: string,
+  sessionId: string,
+): Record<string, string> {
+  return readCancelled(wsPath)[sessionId] ?? {};
+}
+
+export function recordCancelledCheckIn(
+  wsPath: string,
+  sessionId: string,
+  id: string,
+  promptHash: string,
+): void {
+  const all = readCancelled(wsPath);
+  all[sessionId] = { ...all[sessionId], [id]: promptHash };
+  writeJsonAtomic(cancelledPath(wsPath), all);
+}
+
+export function forgetCancelledCheckIns(
+  wsPath: string,
+  sessionId: string,
+): void {
+  try {
+    const all = readCancelled(wsPath);
+    if (!(sessionId in all)) return;
+    delete all[sessionId];
+    writeJsonAtomic(cancelledPath(wsPath), all);
+  } catch {
+    // best-effort cleanup
+  }
+}
+
 /** Which sessions in this folder are Monad threads — the source of truth that
  *  doesn't depend on the CLI keeping our tag inside the SDK's 64 KB tail
  *  window. `owner` = the workspace id that owns the thread; `owner: null` = a

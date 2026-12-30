@@ -53,25 +53,33 @@ export function formatImageMarker(images: GeneratedImage[]): string {
   return `<monad-images>${JSON.stringify(images)}</monad-images>`;
 }
 
+/** The tool-result line of an image still being made (it shows in the thread's
+ *  background work, not as a tool row). */
+export const IMAGE_STARTED = "<monad-image-started/>";
+
+const contentText = (content: unknown): string =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content
+          .map((c) =>
+            c &&
+            typeof c === "object" &&
+            "text" in c &&
+            typeof c.text === "string"
+              ? c.text
+              : "",
+          )
+          .join("\n")
+      : "";
+
+export const imageStarted = (content: unknown): boolean =>
+  contentText(content).includes(IMAGE_STARTED);
+
 /** The images a generate_image result carries — from the live stream or a
  *  replayed transcript (string or text-block content). [] when none. */
 export function parseImageToolResult(content: unknown): GeneratedImage[] {
-  const text =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
-            .map((c) =>
-              c &&
-              typeof c === "object" &&
-              "text" in c &&
-              typeof c.text === "string"
-                ? c.text
-                : "",
-            )
-            .join("\n")
-        : "";
-  const m = IMAGES_TAG.exec(text);
+  const m = IMAGES_TAG.exec(contentText(content));
   if (!m) return [];
   try {
     const parsed: unknown = JSON.parse(m[1]!);
