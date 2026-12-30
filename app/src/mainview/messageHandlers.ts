@@ -93,6 +93,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
     inboxChanged: ({ files }) => store().setInbox(files),
     ingestChanged: (status) => store().setIngest(status),
     backgroundChanged: ({ run }) => store().setBackgroundRun(run),
+    backgroundTasksChanged: ({ sessionId, tasks }) =>
+      store().setBackgroundTasks(sessionId, tasks),
     outboxChanged: ({ files }) => store().setOutbox(files),
     reviewChanged: ({ items }) => store().setReview(items),
     healthChanged: ({ issues }) => store().setHealth(issues),

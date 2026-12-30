@@ -14,6 +14,7 @@ import {
 import {
   ArrowUp,
   BookmarkPlus,
+  BellRing,
   Brain,
   ChevronDown,
   FileText,
@@ -38,7 +39,7 @@ import {
 } from "@legendapp/list/react";
 import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import type { ChatItem, SkillInfo } from "../../shared/ipc";
-import { useActiveThread, useStore } from "../store";
+import { permissionsFor, useActiveThread, useStore } from "../store";
 import { api } from "../rpc";
 import { perf } from "../lib/perf";
 import { useSmoothText } from "../lib/smoothText";
@@ -53,6 +54,7 @@ import {
 import { TranscriptMinimap } from "./TranscriptMinimap";
 import { ARTIFACT_ICONS } from "./ArtifactPanel";
 import { EmailDraftCard } from "./EmailDraftCard";
+import { BackgroundTasksBar } from "./BackgroundTasksBar";
 import { PermissionCards } from "./PermissionCards";
 import { create } from "zustand";
 import { BackgroundWarmup } from "../lib/backgroundWarmup";
@@ -560,6 +562,13 @@ const TranscriptBlock = memo(function TranscriptBlock({
       return (
         <ClaudeLoginCard text={item.text} retryPrompt={block.retryPrompt} />
       );
+    case "wake":
+      return (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <BellRing size={12} aria-hidden className="shrink-0" />
+          {item.text}
+        </div>
+      );
     case "info":
       return (
         <Alert>
@@ -689,10 +698,7 @@ const StreamingFooter = memo(function StreamingFooter() {
   // Only this thread's pending cards count — a parallel thread's permission
   // wait must not hide the "Thinking…" cue here.
   const permissionCount = useStore(
-    (s) =>
-      s.permissionQueue.filter(
-        (r) => s.runThreads[r.runId] === s.activeThreadId,
-      ).length,
+    (s) => permissionsFor(s, s.activeThreadId).length,
   );
   return (
     // pb-52 keeps the last message readable above the floating composer.
@@ -1361,6 +1367,7 @@ function Composer() {
             </div>
           </div>
         )}
+        <BackgroundTasksBar />
         <div className="pointer-events-auto rounded-[calc(var(--radius-lg)+--spacing(3))] border border-border bg-muted/50 backdrop-blur-xl backdrop-saturate-150 shadow-lg focus-within:border-brand transition-[border-color] duration-150">
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 px-3 pt-3">

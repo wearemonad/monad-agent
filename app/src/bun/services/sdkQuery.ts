@@ -18,7 +18,7 @@ export const sdkQuery: QueryFactory = query;
 /** A warm streaming-input query: the messages it streams plus the controls
  *  a live session uses between and during turns. */
 export type LiveQuery = AsyncIterable<SDKMessage> &
-  Pick<Query, "interrupt" | "setModel" | "applyFlagSettings">;
+  Pick<Query, "interrupt" | "setModel" | "applyFlagSettings" | "stopTask">;
 
 /** The slice of query() live (interactive) sessions use: the prompt is the
  *  session's input stream. Injectable so tests drive fake CLI processes. */

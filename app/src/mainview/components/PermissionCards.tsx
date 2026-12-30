@@ -1,7 +1,8 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { ShieldQuestion } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
-import { useStore } from "../store";
+import { permissionsFor, useStore } from "../store";
 import { api } from "../rpc";
 
 /** Tools powerful enough that a reflexive Enter must never approve them. These
@@ -21,14 +22,10 @@ function isSensitiveTool(toolName: string): boolean {
  *  scrollback) stays usable while the agent waits. Only interactive chat runs
  *  ask; background runs (ingest, scheduled jobs) never reach here. */
 export function PermissionCards() {
-  const allRequests = useStore((s) => s.permissionQueue);
-  const runThreads = useStore((s) => s.runThreads);
-  const activeThreadId = useStore((s) => s.activeThreadId);
   // Only THIS thread's requests render here — a parallel thread's cards wait
   // in its own transcript (the sidebar badges the thread as needing input).
-  const queue = useMemo(
-    () => allRequests.filter((r) => runThreads[r.runId] === activeThreadId),
-    [allRequests, runThreads, activeThreadId],
+  const queue = useStore(
+    useShallow((s) => permissionsFor(s, s.activeThreadId)),
   );
   const first = queue[0];
 

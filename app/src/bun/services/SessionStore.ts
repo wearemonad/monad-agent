@@ -19,6 +19,7 @@ import {
   stripOuterFence,
 } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
+import { wakeFromTranscript } from "../../shared/backgroundTasks";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
 import { GENERATE_IMAGE_TOOL, parseImageToolResult } from "../../shared/images";
 import {
@@ -377,7 +378,9 @@ export class SessionStore {
         const role = m?.role ?? msg.type;
         const content = m?.content;
         if (typeof content === "string") {
-          if (isVisibleReplayText(content)) {
+          const wake = role === "user" ? wakeFromTranscript(content) : null;
+          if (wake) items.push({ type: "wake", text: wake });
+          else if (isVisibleReplayText(content)) {
             items.push(
               role === "user"
                 ? { type: "user", text: withoutUltrathink(content) }

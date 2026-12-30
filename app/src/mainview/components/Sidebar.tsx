@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   CircleCheck,
+  CircleDashed,
   Clock,
   MessageSquare,
   MoreHorizontal,
@@ -20,6 +21,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import type { BackgroundTask } from "../../shared/backgroundTasks";
+import { tasksTitle } from "../lib/backgroundTasks";
 import type { ContentHit, SessionKind, SessionSummary } from "../../shared/ipc";
 import { useActiveThread, useStore } from "../store";
 import {
@@ -323,6 +326,7 @@ function ThreadList() {
   const resumeSessionId = useActiveThread((t) => t.resumeSessionId);
   const runningSessions = useStore((s) => s.runningSessions);
   const permissionQueue = useStore((s) => s.permissionQueue);
+  const backgroundTasks = useStore((s) => s.backgroundTasks);
   const backgroundRun = useStore((s) => s.backgroundRun);
   const pinnedSessions = useStore((s) => s.pinnedSessions);
   const unreadSessions = useStore((s) => s.unreadSessions);
@@ -372,11 +376,13 @@ function ThreadList() {
   // here — they get an amber badge instead of the spinner.
   const needsInput = useMemo(() => {
     const waiting = new Set(permissionQueue.map((r) => r.runId));
-    return new Set(
-      Object.entries(runningSessions)
+    return new Set([
+      ...Object.entries(runningSessions)
         .filter(([, runId]) => waiting.has(runId))
         .map(([sessionId]) => sessionId),
-    );
+      // A background subagent asks while its thread has no run on.
+      ...permissionQueue.flatMap((r) => (r.sessionId ? [r.sessionId] : [])),
+    ]);
   }, [permissionQueue, runningSessions]);
 
   const filtered = query
@@ -425,6 +431,7 @@ function ThreadList() {
       pinned={pinnedSet.has(t.sessionId)}
       working={isWorking(t.sessionId)}
       needsInput={needsInput.has(t.sessionId)}
+      background={backgroundTasks[t.sessionId]}
       unread={unreadSessions.includes(t.sessionId)}
       hideKind={hideKind}
       // Delay capped so a long list finishes its cascade quickly; rows past
@@ -636,6 +643,7 @@ function ThreadRow({
   pinned,
   working,
   needsInput,
+  background,
   unread,
   hideKind = false,
   enterDelay,
@@ -651,6 +659,8 @@ function ThreadRow({
   /** A run finished here since the thread was last open — blue dot, and the
    *  title reads at full strength (unread email). Opening the thread clears it. */
   unread: boolean;
+  /** What the agent left running here: it will come back by itself. */
+  background: BackgroundTask[] | undefined;
   /** Skip the kind glyph — the row sits under a header that already says it. */
   hideKind?: boolean;
   /** ms of first-load stagger, or null once the list has settled. */
@@ -823,6 +833,14 @@ function ThreadRow({
             >
               <CircleCheck size={12} aria-hidden />
               Done
+            </span>
+          ) : background ? (
+            <span
+              className="flex items-center"
+              title={`In the background: ${tasksTitle(background)}`}
+            >
+              <CircleDashed size={12} aria-hidden />
+              <span className="sr-only">Background work</span>
             </span>
           ) : (
             relativeTime(thread.updatedAt)

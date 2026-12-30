@@ -6,7 +6,7 @@ import type {
   SDKMessage,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { randomUUID } from "node:crypto";
+import { randomUUID, type UUID } from "node:crypto";
 import * as fs from "node:fs";
 import type {
   AgentStreamEvent,
@@ -36,7 +36,12 @@ import {
 } from "./ingestPolicy";
 import { MEMORY_WRITE_TOOL } from "../../shared/memory";
 import { Effect, ManagedRuntime } from "effect";
+import type {
+  BackgroundTask,
+  BackgroundTasksBySession,
+} from "../../shared/backgroundTasks";
 import { type AgentSession, AgentSessions } from "./AgentSession";
+import { BackgroundWork } from "./BackgroundWork";
 import {
   BACKGROUND_STALL_MS,
   BackgroundRuns,
@@ -234,6 +239,21 @@ type LiveSession = {
   session: AgentSession;
   /** Turn in flight (null = idle). Also the runId content events map to. */
   turnRunId: string | null;
+  /** The agent started this turn itself (see beginWake). */
+  wake: boolean;
+  /** The user message this turn answers; null until it is sent, and in a
+   *  wake. */
+  promptId: UUID | null;
+  /** That message's text, while its turn runs. */
+  promptText: string | null;
+  /** This CLI says on each result which user messages it answered. */
+  echoesPromptIds: boolean;
+  /** Everything the session left running after its replies. */
+  work: BackgroundWork;
+  /** Sent while the agent was in a turn of its own: runs right after it. */
+  queued: { runId: string; start: () => void } | null;
+  /** Subagent output that arrived between turns, for the next one. */
+  betweenTurns: SDKMessage[];
   lastRunId: string;
   /** Every runId this session served — for buffer/pending cleanup on death. */
   runIds: Set<string>;
@@ -253,6 +273,18 @@ type LiveSession = {
   costUsdTotal: number;
   numTurnsTotal: number;
 };
+
+/** A turn the agent started itself (see run-started's `wake`). */
+export type Wake = {
+  runId: string;
+  workspaceId: string;
+  workspacePath: string;
+  sessionId: string;
+  reason: string;
+};
+
+/** Subagent messages kept for the next turn, at most (newest win). */
+const MAX_BETWEEN_TURNS = 200;
 
 /** Options an interactive run/prewarm needs to build its query plumbing. */
 type InteractiveOpts = {
@@ -368,6 +400,13 @@ export class AgentService {
       backgroundRuns?: BackgroundRuns["Service"];
       /** The app runtime's owner of live CLI processes (closed on quit). */
       sessions?: AgentSessions["Service"];
+      /** A session's background work changed (its full, current list). */
+      onTasksChanged?: (sessionId: string, tasks: BackgroundTask[]) => void;
+      /** The agent is starting a turn of its own; called just before that
+       *  run's first event. */
+      onWake?: (wake: Wake) => void;
+      /** A CLI died and took this background work with it. */
+      onWorkLost?: (lost: { workspaceId: string; labels: string[] }) => void;
       /** Dev-only fake-stream harness (MONAD_FAKE_AGENT): interactive runs
        *  are served by a FakeAgentSession instead of the CLI, through this
        *  service's own delta buffer and emitter. Background runs stay real. */
@@ -474,6 +513,9 @@ export class AgentService {
         opts.resumeSessionId,
       );
       if (s && s.turnRunId !== null && !s.abortedTurn) {
+        // The agent came back by itself just as the user hit send: their
+        // message is next.
+        if (s.wake && !s.queued) return this.queueTurn(s, auth, opts);
         throw new Error("A run is already active in this thread.");
       }
     }
@@ -501,7 +543,9 @@ export class AgentService {
         ) {
           return; // already primed for this thread
         }
-        if (existing.turnRunId !== null) return; // busy or settling — leave it
+        // Busy or settling — leave it. So is one with background work: only
+        // looking at the thread must not kill it.
+        if (existing.turnRunId !== null || existing.work.pending) return;
         this.disposeLive(existing.key); // idle but wrong auth — replace it
       }
       auth.validate();
@@ -516,7 +560,8 @@ export class AgentService {
    *  Turn of a live session). */
   isTurnActive(runId: string): boolean {
     if (this.fakeRuns.has(runId)) return true;
-    for (const s of this.live.values()) if (s.turnRunId === runId) return true;
+    for (const s of this.live.values())
+      if (s.turnRunId === runId || s.queued?.runId === runId) return true;
     return false;
   }
 
@@ -538,6 +583,16 @@ export class AgentService {
       return true;
     }
     for (const s of this.live.values()) {
+      if (s.queued?.runId === runId) {
+        s.queued = null;
+        this.emit({
+          kind: "run-error",
+          runId,
+          error: "Stopped by the user.",
+          aborted: true,
+        });
+        return true;
+      }
       if (s.turnRunId !== runId || s.abortedTurn) continue;
       this.broker.denyAllForRun(runId);
       s.abortedTurn = true;
@@ -565,6 +620,43 @@ export class AgentService {
       return true;
     }
     return false;
+  }
+
+  /** Every session's background work right now. */
+  backgroundTasks(): BackgroundTasksBySession {
+    const out: BackgroundTasksBySession = {};
+    for (const s of this.live.values()) {
+      const tasks = s.work.list();
+      if (s.sessionId && tasks.length) out[s.sessionId] = tasks;
+    }
+    return out;
+  }
+
+  /** Stop one background task, or cancel a scheduled check-in. False when the
+   *  session doesn't have it (it may have just ended). */
+  async stopBackgroundTask(
+    sessionId: string,
+    taskId: string,
+  ): Promise<boolean> {
+    for (const s of this.live.values()) {
+      if (s.sessionId !== sessionId) continue;
+      if (s.work.cancelScheduled(taskId)) return true;
+      if (!s.query || !s.work.has(taskId)) continue;
+      await s.query.stopTask(taskId);
+      return true;
+    }
+    return false;
+  }
+
+  /** Close a deleted thread's (or workspace's) processes, and with them any
+   *  background work: it must not come back to a thread that's gone. */
+  closeSessions(target: { workspaceId: string; sessionId?: string }): void {
+    for (const s of [...this.live.values()]) {
+      if (s.workspaceId !== target.workspaceId) continue;
+      if (target.sessionId && (s.sessionId || s.resumeOf) !== target.sessionId)
+        continue;
+      this.disposeLive(s.key);
+    }
   }
 
   /** Fake runs in flight (dev harness only). */
@@ -636,18 +728,32 @@ export class AgentService {
     return runId;
   }
 
+  /** Run a user's message as soon as the agent's own turn ends. */
+  private queueTurn(
+    s: LiveSession,
+    auth: AuthStrategy,
+    opts: InteractiveOpts & { prompt: string; runId?: string },
+  ): string {
+    const runId = opts.runId ?? randomUUID();
+    s.queued = {
+      runId,
+      start: () => {
+        try {
+          this.startInteractiveTurn(auth, { ...opts, runId });
+        } catch (e) {
+          this.emit({ kind: "run-error", runId, error: friendly(e) });
+        }
+      },
+    };
+    return runId;
+  }
+
   private beginWarmTurn(
     s: LiveSession,
     runId: string,
     opts: InteractiveOpts & { prompt: string },
   ): void {
-    s.session.busy();
-    s.turnRunId = runId;
-    this.runAuth.set(runId, s.authId as AuthMode);
-    s.runIds.add(runId);
-    s.turnStartedAt = Date.now();
-    s.firstOutputAt = null;
-    s.abortedTurn = false;
+    this.startTurn(s, runId);
     this.logActivity(opts.workspacePath, {
       kind: "run-started",
       detail: opts.prompt.replace(/\s+/g, " ").slice(0, 160),
@@ -664,6 +770,7 @@ export class AgentService {
         sessionId: s.sessionId,
         model: s.modelName,
       });
+      this.replayBetweenTurns(s, runId);
     }
     const wantModel = opts.model ?? "";
     const cfg = claudeRunConfig(opts.runOptions);
@@ -713,8 +820,11 @@ export class AgentService {
   /** Hand a user message to the session's CLI. Input is never dropped: a
    *  session that is already closing refuses it, and the turn fails. */
   private sendPrompt(s: LiveSession, text: string): void {
+    s.promptId = randomUUID();
+    s.promptText = text;
     const sent = s.session.send({
       type: "user",
+      uuid: s.promptId,
       message: { role: "user", content: text },
       parent_tool_use_id: null,
     });
@@ -738,6 +848,16 @@ export class AgentService {
       query: null,
       session: undefined as unknown as AgentSession, // assigned just below
       turnRunId: first?.runId ?? null,
+      wake: false,
+      promptId: null,
+      promptText: null,
+      echoesPromptIds: false,
+      work: new BackgroundWork((tasks) => {
+        if (s.sessionId) this.oneShot.onTasksChanged?.(s.sessionId, tasks);
+        this.keepWarm(s);
+      }),
+      queued: null,
+      betweenTurns: [],
       lastRunId: "",
       runIds: new Set(first ? [first.runId] : []),
       abortedTurn: false,
@@ -826,11 +946,46 @@ export class AgentService {
         ...(s.model ? { model: s.model } : {}),
         ...(cfg.effort ? { effort: cfg.effort } : {}),
         ...(Object.keys(flags).length ? { settings: flags } : {}),
+        // The chat has a Stop per background task, so Stop on a turn leaves
+        // them running (the CLI would kill them otherwise).
+        perTaskStopAffordance: true,
+        hooks: {
+          // The only place the CLI lists check-ins the agent scheduled.
+          Stop: [
+            {
+              hooks: [
+                async (input) => {
+                  if (input.hook_event_name === "Stop")
+                    s.work.setScheduled(input.session_crons ?? []);
+                  return {};
+                },
+              ],
+            },
+          ],
+          UserPromptSubmit: [
+            {
+              hooks: [
+                async (input) =>
+                  input.hook_event_name === "UserPromptSubmit" &&
+                  // The CLI doesn't say who wrote the prompt (it leaves
+                  // `source` out), so rule out what the user just sent.
+                  input.prompt !== s.promptText &&
+                  s.work.isCancelled(input.prompt)
+                    ? {
+                        decision: "block" as const,
+                        reason: "The user cancelled this check-in.",
+                      }
+                    : {},
+              ],
+            },
+          ],
+        },
         abortController: abort,
         ...(s.resumeOf ? { resume: s.resumeOf } : {}),
         canUseTool: this.makeCanUseTool(
           { ...opts, background: false },
           () => s.turnRunId ?? s.lastRunId,
+          s,
         ),
       },
     });
@@ -845,6 +1000,21 @@ export class AgentService {
     opts: InteractiveOpts,
     error: unknown,
   ): Promise<void> {
+    if (s.work.pending) {
+      const labels = s.work.list().map((t) => t.label);
+      s.work.clear();
+      // Died on its own: the user is waiting for something that won't come.
+      if (!s.session.closing && !s.session.killed)
+        this.oneShot.onWorkLost?.({ workspaceId: s.workspaceId, labels });
+    }
+    if (s.queued) {
+      this.emit({
+        kind: "run-error",
+        runId: s.queued.runId,
+        error: "The session closed. Send the message again.",
+      });
+      s.queued = null;
+    }
     const runId = s.turnRunId;
     if (runId && !s.abortedTurn) {
       // The turn in flight gets its one terminal event, however the process
@@ -894,7 +1064,7 @@ export class AgentService {
     // Settle any permission request still outstanding. Without this, a
     // session that dies abnormally leaves a live card that would still
     // mutate the allowlist if "always" is clicked.
-    if (s.turnRunId) this.broker.denyAllForRun(s.turnRunId);
+    for (const id of s.runIds) this.broker.denyAllForRun(id);
     // Release any held-back tool calls whose result never arrived.
     for (const [id, p] of this.pendingArtifacts) {
       if (s.runIds.has(p.runId)) this.pendingArtifacts.delete(id);
@@ -920,6 +1090,7 @@ export class AgentService {
     msg: SDKMessage,
     opts: InteractiveOpts,
   ): void {
+    s.work.observe(msg);
     switch (msg.type) {
       case "system":
         if (msg.subtype === "init") {
@@ -946,8 +1117,23 @@ export class AgentService {
       case "assistant":
       case "user": {
         if (s.abortedTurn) break; // post-Stop stragglers stay out of the chat
-        const runId = s.turnRunId ?? s.lastRunId;
-        if (!runId) break;
+        if (s.turnRunId === null) {
+          if (msg.parent_tool_use_id) {
+            // A background subagent at work: its images and tool calls join
+            // the thread with the next turn.
+            if (msg.type !== "stream_event") {
+              s.betweenTurns.push(msg);
+              if (s.betweenTurns.length > MAX_BETWEEN_TURNS)
+                s.betweenTurns.shift();
+            }
+            break;
+          }
+          // Only the agent talking starts a turn. A bare user message is the
+          // CLI's echo of a control request (setModel).
+          if (msg.type === "user" || s.session.closing) break;
+          this.beginWake(s);
+        }
+        const runId = s.turnRunId!;
         if (
           s.firstOutputAt === null &&
           s.turnRunId &&
@@ -961,11 +1147,22 @@ export class AgentService {
       }
       case "result": {
         const runId = s.turnRunId;
+        if (runId && !this.answersTurn(s, msg)) {
+          // The CLI ran a turn of its own (a task had just ended) before the
+          // user's message, which is still to come. Its totals land there.
+          s.work.outcomesDelivered();
+          break;
+        }
+        if (!runId) {
+          // An empty turn (the CLI folded a task's report into the next one).
+          this.endLiveTurn(s);
+          break;
+        }
         // Re-tag at the end of every turn (see markOwned): the turn's output
         // may have pushed the init-time tag out of the SDK's tail window.
         // The owner record is written synchronously, before run-finished
         // triggers the sidebar refresh below.
-        if (runId && s.sessionId) {
+        if (s.sessionId) {
           void this.markOwned(s.workspaceId, s.workspacePath, s.sessionId, 2);
         }
         // Streaming-input results carry session-cumulative totals; per-turn
@@ -980,41 +1177,39 @@ export class AgentService {
           msg.num_turns ?? 0,
         );
         s.numTurnsTotal = total;
-        if (runId) {
-          const now = Date.now();
-          const timing = [
-            s.turnCold ? `cold · init ${s.initAt - s.spawnAt}ms` : "warm",
-            ...(s.firstOutputAt
-              ? [`first output ${s.firstOutputAt - s.turnStartedAt}ms`]
-              : []),
-            `turn ${now - s.turnStartedAt}ms`,
-          ].join(" · ");
+        const now = Date.now();
+        const timing = [
+          s.turnCold ? `cold · init ${s.initAt - s.spawnAt}ms` : "warm",
+          ...(s.firstOutputAt
+            ? [`first output ${s.firstOutputAt - s.turnStartedAt}ms`]
+            : []),
+          `turn ${now - s.turnStartedAt}ms`,
+        ].join(" · ");
+        this.logActivity(s.workspacePath, {
+          kind: "timing",
+          detail: timing,
+          runId,
+        });
+        if (!s.abortedTurn) {
           this.logActivity(s.workspacePath, {
-            kind: "timing",
-            detail: timing,
+            kind: "run-finished",
+            detail: `${turnsDelta} turns${costDelta ? ` · $${costDelta.toFixed(3)}` : ""}`,
             runId,
           });
-          if (!s.abortedTurn) {
-            this.logActivity(s.workspacePath, {
-              kind: "run-finished",
-              detail: `${turnsDelta} turns${costDelta ? ` · $${costDelta.toFixed(3)}` : ""}`,
-              runId,
-            });
-            if (costDelta) {
-              this.onRunCost(s.workspacePath, costDelta, turnsDelta);
-            }
-            const error = resultError(msg);
-            this.emit({
-              kind: "run-finished",
-              runId,
-              sessionId: msg.session_id ?? s.sessionId,
-              numTurns: turnsDelta,
-              costUsd: costDelta || undefined,
-              contextWindow: mainContextWindow(msg.modelUsage),
-              ...(error ? { error } : {}),
-              ...(this.loginNeeded(runId, error) ? { needsLogin: true } : {}),
-            });
+          if (costDelta) {
+            this.onRunCost(s.workspacePath, costDelta, turnsDelta);
           }
+          const error = resultError(msg);
+          this.emit({
+            kind: "run-finished",
+            runId,
+            sessionId: msg.session_id ?? s.sessionId,
+            numTurns: turnsDelta,
+            costUsd: costDelta || undefined,
+            contextWindow: mainContextWindow(msg.modelUsage),
+            ...(error ? { error } : {}),
+            ...(this.loginNeeded(runId, error) ? { needsLogin: true } : {}),
+          });
         }
         this.endLiveTurn(s);
         break;
@@ -1053,9 +1248,90 @@ export class AgentService {
       this.runAuth.delete(s.turnRunId);
     }
     s.turnRunId = null;
+    s.wake = false;
+    s.promptId = null;
+    s.promptText = null;
     s.abortedTurn = false;
     s.turnCold = false;
-    s.session.idle();
+    this.keepWarm(s);
+    const queued = s.queued;
+    s.queued = null;
+    queued?.start();
+  }
+
+  /** Between turns: the idle clock runs unless the process has work to finish
+   *  (killing it would kill the work). */
+  private keepWarm(s: LiveSession): void {
+    if (s.turnRunId !== null) return;
+    if (s.work.pending) s.session.busy();
+    else s.session.idle();
+  }
+
+  /** The CLI started a turn nobody asked for: background work ended, or a
+   *  check-in came due. It becomes a run of its own in the thread. */
+  private beginWake(s: LiveSession): void {
+    const runId = randomUUID();
+    const reason = s.work.takeWakeReason();
+    this.startTurn(s, runId, { wake: true });
+    this.logActivity(s.workspacePath, {
+      kind: "run-started",
+      detail: `[agent came back] ${reason}`.slice(0, 160),
+      runId,
+    });
+    this.oneShot.onWake?.({
+      runId,
+      workspaceId: s.workspaceId,
+      workspacePath: s.workspacePath,
+      sessionId: s.sessionId,
+      reason,
+    });
+    this.emit({
+      kind: "run-started",
+      runId,
+      sessionId: s.sessionId,
+      model: s.modelName,
+      wake: reason,
+    });
+    this.replayBetweenTurns(s, runId);
+  }
+
+  /** The session's bookkeeping for a turn starting on a warm process. */
+  private startTurn(
+    s: LiveSession,
+    runId: string,
+    { wake = false }: { wake?: boolean } = {},
+  ): void {
+    s.session.busy();
+    s.turnRunId = runId;
+    s.wake = wake;
+    s.promptId = null;
+    this.runAuth.set(runId, s.authId as AuthMode);
+    s.runIds.add(runId);
+    s.turnStartedAt = Date.now();
+    s.firstOutputAt = null;
+    s.abortedTurn = false;
+  }
+
+  private replayBetweenTurns(s: LiveSession, runId: string): void {
+    const held = s.betweenTurns;
+    s.betweenTurns = [];
+    for (const msg of held) this.normalizeContent(runId, msg, s.workspacePath);
+  }
+
+  /** Whether a result ends the turn in flight, rather than one the CLI put in
+   *  front of the user's message. */
+  private answersTurn(s: LiveSession, msg: SDKResultMessage): boolean {
+    if (s.abortedTurn || s.wake) return true;
+    const answered =
+      msg.user_message_uuids ??
+      (msg.user_message_uuid ? [msg.user_message_uuid] : []);
+    if (s.promptId && answered.includes(s.promptId)) {
+      s.echoesPromptIds = true;
+      return true;
+    }
+    if (msg.origin?.kind === "task-notification") return false;
+    // A check-in's result carries no origin; a failure may belong to anyone.
+    return !s.echoesPromptIds || msg.is_error;
   }
 
   /** Retire a live session: close its input so the CLI exits on its own, with
@@ -1065,15 +1341,16 @@ export class AgentService {
   }
 
   /** Keep at most MAX_LIVE_SESSIONS warm processes: before creating another,
-   *  drop the oldest idle one. Sessions mid-turn are never evicted. */
+   *  drop the oldest idle one. Sessions mid-turn or with background work are
+   *  never evicted. */
   private evictIdleOverflow(): void {
     while (this.live.size >= MAX_LIVE_SESSIONS) {
       let oldest: LiveSession | null = null;
       for (const s of this.live.values()) {
-        if (s.turnRunId !== null) continue;
+        if (s.turnRunId !== null || s.work.pending) continue;
         if (!oldest || s.spawnAt < oldest.spawnAt) oldest = s;
       }
-      if (!oldest) return; // everything is busy — nothing safe to evict
+      if (!oldest) return; // everything is in use — nothing safe to evict
       this.disposeLive(oldest.key);
     }
   }
@@ -1217,8 +1494,13 @@ export class AgentService {
       safeTools?: (toolName: string, input: Record<string, unknown>) => boolean;
     },
     getRunId: () => string,
+    session?: LiveSession,
   ) {
-    return async (toolName: string, input: Record<string, unknown>) => {
+    return async (
+      toolName: string,
+      input: Record<string, unknown>,
+      { agentID }: { agentID?: string } = {},
+    ) => {
       const runId = getRunId();
       const log = (kind: string, detail: string) =>
         this.logActivity(opts.workspacePath, { kind, detail, runId });
@@ -1277,7 +1559,12 @@ export class AgentService {
         toolName,
         input,
         opts.workspaceId,
-        { canAlwaysAllow, isGranted },
+        {
+          canAlwaysAllow,
+          isGranted,
+          sessionId: session?.sessionId,
+          outlivesRun: !!agentID && !!session?.work.has(agentID),
+        },
       );
       log(
         "permission",
@@ -1627,6 +1914,13 @@ export class AgentService {
           });
         }
         for (const block of msg.message?.content ?? []) {
+          // A subagent's words are for the agent that sent it, which reports
+          // on them itself; its tool calls and images do show.
+          if (
+            msg.parent_tool_use_id &&
+            (block.type === "text" || block.type === "thinking")
+          )
+            continue;
           if (block.type === "text" && block.text) {
             this.emit({ kind: "text", runId, text: block.text });
           } else if (block.type === "thinking" && block.thinking) {

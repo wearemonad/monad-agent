@@ -44,6 +44,9 @@ export class PermissionBroker {
        *  outside the workspace): the card doesn't offer one. */
       canAlwaysAllow?: boolean;
       isGranted?: () => boolean;
+      /** See PermissionRequest. */
+      sessionId?: string;
+      outlivesRun?: boolean;
     } = {},
   ): Promise<boolean> {
     const requestId = randomUUID();
@@ -62,6 +65,8 @@ export class PermissionBroker {
       inputSummary: summarize(toolName, input),
       input,
       canAlwaysAllow: grant.canAlwaysAllow ?? true,
+      ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),
+      ...(grant.outlivesRun ? { outlivesRun: true } : {}),
     });
     const wait = Deferred.await(answer).pipe(
       Effect.timeoutOrElse({

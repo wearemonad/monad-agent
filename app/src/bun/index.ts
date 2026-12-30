@@ -430,6 +430,15 @@ const broker = new PermissionBroker(
   (req) => {
     streamOut.flush();
     send()?.permissionRequest(req);
+    // Nobody is waiting at a chat the agent came back to by itself, and an
+    // unanswered request is denied after a few minutes.
+    const run = interactiveRuns.get(req.runId);
+    if (run?.wake || req.outlivesRun) {
+      const ws = workspaces.get(broker.workspaceIdOf(req.requestId) ?? "");
+      notify(ws?.name ?? "Monad", `Needs your OK to use ${req.toolName}`, {
+        quietWhenFocused: true,
+      });
+    }
   },
   { run: (effect) => appRuntime.runPromise(effect) },
 );
@@ -900,6 +909,8 @@ const interactiveRuns = new Map<
     workspaceId: string;
     workspacePath: string;
     promptSnippet: string;
+    /** The agent started this run itself: why (promptSnippet is unused). */
+    wake?: string;
     /** Known from the start when resuming; from run-started otherwise. */
     sessionId?: string;
   }
@@ -1174,6 +1185,21 @@ function handleMemoryReviewEvent(event: AgentStreamEvent): boolean {
   return true;
 }
 
+/** The notification for a finished chat run. A reply that left work running
+ *  isn't "done" — the agent will be back. */
+function runDoneMessage(
+  ctx: { promptSnippet: string; wake?: string },
+  sessionId: string,
+): string {
+  if (ctx.wake) return `${ctx.wake}. There’s an update in the thread.`;
+  const running = (agent.backgroundTasks()[sessionId] ?? []).filter(
+    (t) => t.kind !== "scheduled",
+  );
+  return running.length
+    ? `Still working in the background: ${running.map((t) => t.label).join(", ")}`
+    : `Done: “${ctx.promptSnippet}”`;
+}
+
 /** Every agent stream event — Claude and Codex runs alike — goes through
  *  here on its way to the webview. */
 function routeAgentEvent(event: AgentStreamEvent): void {
@@ -1203,7 +1229,7 @@ function routeAgentEvent(event: AgentStreamEvent): void {
       pushActiveLists();
       const wsName = workspaces.get(ctx.workspaceId)?.name ?? "Monad";
       if (event.kind === "run-finished") {
-        notify(wsName, `Done: “${ctx.promptSnippet}”`, {
+        notify(wsName, runDoneMessage(ctx, event.sessionId), {
           quietWhenFocused: true,
         });
         captureInteractiveRun(event.runId, event.sessionId, ctx);
@@ -1243,6 +1269,13 @@ function systemPromptAppend(
       `The user has switched these skills OFF — do not use them: ${off.join(", ")}.`,
     );
   }
+  // Codex runs one process per Turn: whatever it leaves running is orphaned
+  // and nothing can start a Turn for it. (Claude Sessions do come back.)
+  if (engine === "OpenAI") {
+    parts.push(
+      "Nothing you start keeps working for you after your reply ends, and you can't be woken up later. Wait for commands to finish before you reply, and never promise to report back on your own.",
+    );
+  }
   // Briefing delivery (thread only — no Gmail draft) and the Suggested
   // focus toggle ride the system prompt, never the user-editable skill file.
   parts.push(
@@ -1272,6 +1305,25 @@ const agent = new AgentService(
   {
     backgroundRuns,
     sessions: appRuntime.runSync(Effect.service(AgentSessions)),
+    onTasksChanged: (sessionId, tasks) =>
+      send()?.backgroundTasksChanged({ sessionId, tasks }),
+    // A run the user didn't send is still a chat run: it notifies, is
+    // captured to memory, and counts as streaming like any other.
+    onWake: ({ runId, workspaceId, workspacePath, sessionId, reason }) => {
+      interactiveRuns.set(runId, {
+        workspaceId,
+        workspacePath,
+        promptSnippet: "",
+        wake: reason,
+        sessionId,
+      });
+      foreground.turnStarted(runId);
+    },
+    onWorkLost: ({ workspaceId, labels }) =>
+      notify(
+        workspaces.get(workspaceId)?.name ?? "Monad",
+        `Background work stopped unexpectedly: ${labels.join(", ")}`,
+      ),
     ...(fakeAgentThreads
       ? {
           fake: {
@@ -2047,6 +2099,13 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
       abortRun: ({ runId }) => ({
         ok: agent.abortRun(runId) || codexAgent.abortRun(runId),
       }),
+      stopBackgroundTask: async ({ sessionId, taskId }) => {
+        try {
+          return { ok: await agent.stopBackgroundTask(sessionId, taskId) };
+        } catch (e) {
+          return { ok: false, error: String((e as Error).message ?? e) };
+        }
+      },
       liveRuns: ({ runIds }) => ({
         live: runIds.filter(
           (r) => agent.isTurnActive(r) || codexAgent.isTurnActive(r),
@@ -2130,6 +2189,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
           health: lastHealth,
           ingest: ingestStatus(),
           background: backgroundRunInfo(),
+          tasks: agent.backgroundTasks(),
         };
       },
       getSessionHistory: async ({ sessionId }) => {
@@ -2149,6 +2209,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
       },
       deleteSession: async ({ sessionId }) => {
         const ws = activeWs();
+        agent.closeSessions({ workspaceId: ws.id, sessionId });
         const ok = codexThreads.has(ws.path, sessionId)
           ? codexThreads.remove(ws.path, sessionId)
           : await sessions.remove(ws.path, sessionId);
@@ -2219,6 +2280,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         }
       },
       removeWorkspace: ({ id }) => {
+        agent.closeSessions({ workspaceId: id });
         drive.disconnect(id); // clear tokens for unregistered workspaces
         void wsEnv.deleteAll(id); // and Settings-entered credentials
         const ok = workspaces.remove(id);
@@ -2240,6 +2302,7 @@ const rpc = BrowserView.defineRPC<MonadRPC>({
         const blocked = workspaces.deleteBlockedReason(id);
         if (blocked) return { ok: false, error: blocked };
 
+        agent.closeSessions({ workspaceId: id });
         // Trash first, unregister second. The other order would drop the
         // registry entry and leave an orphaned folder if the move failed.
         try {

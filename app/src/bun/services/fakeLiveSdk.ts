@@ -39,6 +39,12 @@ function fakeProcess(
     lingers: false,
     models: [] as (string | undefined)[],
     flags: [] as unknown[],
+    /** Background tasks the host asked the CLI to stop. */
+    stopped: [] as string[],
+    /** Echo the uuid of the user message a turn answers on its result, like
+     *  current CLIs do. */
+    echoPromptIds: false,
+    promptIds: [] as (string | undefined)[],
     interrupts: 0,
     /** What interrupt() does: the CLI settles the turn with a result, or
      *  never answers, or the control request fails. */
@@ -56,10 +62,82 @@ function fakeProcess(
         model,
       } as unknown as SDKMessage);
     },
-    say(text: string) {
+    /** The live set of background tasks changed (the CLI's level signal). */
+    tasks(...tasks: { id: string; label: string; [extra: string]: unknown }[]) {
+      out.push({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: tasks.map(({ id, label, ...extra }) => ({
+          task_id: id,
+          task_type: "local_bash",
+          description: label,
+          ...extra,
+        })),
+      } as unknown as SDKMessage);
+    },
+    /** A background task ended; the CLI follows up with a turn of its own. */
+    taskEnded(id: string, status = "completed", summary = "") {
+      out.push({
+        type: "system",
+        subtype: "task_notification",
+        task_id: id,
+        status,
+        summary,
+        output_file: "",
+      } as unknown as SDKMessage);
+    },
+    /** The Stop hook, which runs as a turn ends: what is scheduled to wake
+     *  this session later. */
+    async stopHook(crons: Record<string, unknown>[]) {
+      for (const m of options?.hooks?.Stop ?? [])
+        for (const hook of m.hooks)
+          await hook(
+            { hook_event_name: "Stop", session_crons: crons } as never,
+            undefined,
+            { signal: new AbortController().signal },
+          );
+    },
+    /** A prompt about to run (typed, or a scheduled one firing). Like CLI
+     *  2.1.358, the hook isn't told which: `source` is left out. */
+    async promptHook(prompt: string) {
+      for (const m of options?.hooks?.UserPromptSubmit ?? [])
+        for (const hook of m.hooks) {
+          const res = await hook(
+            { hook_event_name: "UserPromptSubmit", prompt } as never,
+            undefined,
+            { signal: new AbortController().signal },
+          );
+          if ("decision" in res && res.decision === "block") return "blocked";
+        }
+      return "allowed";
+    },
+    /** A tool call of the main agent, or of a subagent (its Agent call's
+     *  id as `parent`). */
+    tool(id: string, name: string, parent: string | null = null) {
       out.push({
         type: "assistant",
-        parent_tool_use_id: null,
+        parent_tool_use_id: parent,
+        message: {
+          id: `m-${Math.random()}`,
+          role: "assistant",
+          content: [{ type: "tool_use", id, name, input: { prompt: "x" } }],
+        },
+      } as unknown as SDKMessage);
+    },
+    toolResult(id: string, content: unknown, parent: string | null = null) {
+      out.push({
+        type: "user",
+        parent_tool_use_id: parent,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content }],
+        },
+      } as unknown as SDKMessage);
+    },
+    say(text: string, parent: string | null = null) {
+      out.push({
+        type: "assistant",
+        parent_tool_use_id: parent,
         message: {
           id: `m-${Math.random()}`,
           role: "assistant",
@@ -86,6 +164,9 @@ function fakeProcess(
         result: "Done.",
         session_id: p.sessionId,
         num_turns: 1,
+        ...(p.echoPromptIds && !extra.origin
+          ? { user_message_uuids: [p.promptIds[p.promptIds.length - 1]] }
+          : {}),
         ...extra,
       } as unknown as SDKMessage);
     },
@@ -108,6 +189,7 @@ function fakeProcess(
     for await (const m of prompt) {
       const c = m.message.content;
       p.inputs.push(typeof c === "string" ? c : JSON.stringify(c));
+      p.promptIds.push(m.uuid);
     }
     p.inputEnded = true;
     if (!p.lingers) out.end();
@@ -128,6 +210,9 @@ function fakeProcess(
     },
     applyFlagSettings: async (settings: unknown) => {
       p.flags.push(settings);
+    },
+    stopTask: async (taskId: string) => {
+      p.stopped.push(taskId);
     },
   } as ReturnType<LiveQueryFactory>;
   return p;
