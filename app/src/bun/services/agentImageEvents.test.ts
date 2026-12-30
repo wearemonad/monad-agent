@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { formatImageMarker } from "../../shared/images";
+import { formatImageMarker, IMAGE_STARTED } from "../../shared/images";
 import type { AgentStreamEvent } from "../../shared/ipc";
 import { AgentService } from "./AgentService";
 
@@ -63,6 +63,12 @@ describe("normalize: generate_image", () => {
         name: "image-1.png",
       },
     ]);
+  });
+
+  test("an image that is still being made leaves no tool row: the strip shows it", () => {
+    normalize(toolUse("g3", { prompt: "a fox" }));
+    normalize(toolResult("g3", [{ type: "text", text: IMAGE_STARTED }]));
+    expect(events).toEqual([]);
   });
 
   test("a failed generation stays visible as a tool call with its message", () => {

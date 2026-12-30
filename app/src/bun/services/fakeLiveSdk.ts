@@ -33,6 +33,8 @@ function fakeProcess(
     options,
     /** User messages the CLI received, in order. */
     inputs: [] as string[],
+    /** Messages added to the transcript without asking for a reply. */
+    quiet: [] as string[],
     /** The session closed its input (graceful exit). */
     inputEnded: false,
     /** A wedged CLI: keeps running after its input closes, until killed. */
@@ -191,7 +193,12 @@ function fakeProcess(
   void (async () => {
     for await (const m of prompt) {
       const c = m.message.content;
-      p.inputs.push(typeof c === "string" ? c : JSON.stringify(c));
+      const text = typeof c === "string" ? c : JSON.stringify(c);
+      if (m.shouldQuery === false) {
+        p.quiet.push(text);
+        continue;
+      }
+      p.inputs.push(text);
       p.promptIds.push(m.uuid);
     }
     p.inputEnded = true;

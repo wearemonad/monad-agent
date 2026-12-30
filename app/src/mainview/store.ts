@@ -562,6 +562,10 @@ function reduceThread(
     case "email-draft":
       return { items: [...t.items, { type: "email-draft", draft: e.draft }] };
     case "image":
+      // One made in the background shows when it's ready, and comes again with
+      // the agent's own turn about it.
+      if (t.items.some((i) => i.type === "image" && i.path === e.path))
+        return {};
       return {
         items: [...t.items, { type: "image", path: e.path, name: e.name }],
       };
@@ -643,6 +647,16 @@ function stepEvent(
     const adopted = adoptWake(s, e.runId, e.sessionId);
     const step = stepEvent({ ...s, ...adopted }, e);
     return { patch: { ...adopted, ...step?.patch } };
+  }
+  if (e.kind === "image" && e.sessionId) {
+    const id = threadIdFor(s, e.sessionId);
+    const t = id ? s.threads[id] : undefined;
+    // Not in memory: the agent's turn brings it again.
+    if (!id || !t) return null;
+    const next = t.loaded
+      ? { ...t, ...reduceThread(t, e) }
+      : { ...t, pending: [...t.pending, e] };
+    return { patch: { threads: { ...s.threads, [id]: next } } };
   }
   const runId = e.runId;
   // Route by the run's own thread. Unknown runId = a run this UI never

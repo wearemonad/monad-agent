@@ -3,10 +3,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
-import type { BackgroundTask } from "../../shared/backgroundTasks";
+import {
+  type BackgroundTask,
+  wakeFromTranscript,
+} from "../../shared/backgroundTasks";
 import type { AgentStreamEvent, PermissionRequest } from "../../shared/ipc";
 import type { AuthStrategy } from "../auth/AuthStrategy";
 import { AgentService } from "./AgentService";
+import type { JobResult, StartJob } from "./BackgroundWork";
 import { AgentSessions } from "./AgentSession";
 import { fakeLiveSdk } from "./fakeLiveSdk";
 import { PermissionBroker } from "./PermissionBroker";
@@ -30,6 +34,7 @@ let wakes: { runId: string; workspaceId: string; reason: string }[];
 let lost: string[][];
 let asked: PermissionRequest[];
 let dropped: string[];
+let startJob: StartJob | undefined;
 let broker: PermissionBroker;
 let sdk: ReturnType<typeof fakeLiveSdk>;
 let agent: AgentService;
@@ -57,7 +62,10 @@ beforeEach(async () => {
     (e) => events.push(e),
     broker,
     () => auth,
-    () => ({}),
+    (_ws, _path, _env, start) => {
+      startJob = start;
+      return {};
+    },
     () => false,
     undefined,
     undefined,
@@ -67,6 +75,7 @@ beforeEach(async () => {
     undefined,
     {
       liveQuery: sdk.query,
+      query: () => (async function* () {})(),
       sessions: await rt.runPromise(Effect.service(AgentSessions)),
       onTasksChanged: (sessionId, list) => {
         tasks[sessionId] = list;
@@ -485,6 +494,162 @@ describe("a background subagent's permission request", () => {
     gone.abort();
     expect(await answer).toMatchObject({ behavior: "deny" });
     expect(dropped).toEqual([asked[0]!.requestId]);
+  });
+});
+
+describe("an image Monad makes in the background", () => {
+  const png = (name: string) => ({ path: `/i/${name}.png`, name });
+  const made = (name: string): JobResult => ({
+    ok: true,
+    result: `Generated ${name}.`,
+    images: [png(name)],
+  });
+
+  /** A job the test finishes by hand. */
+  function job(label: string) {
+    let finish!: (r: JobResult) => void;
+    let signal!: AbortSignal;
+    startJob!({
+      label,
+      run: (s) => {
+        signal = s;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    return {
+      finish: async (r: JobResult) => {
+        finish(r);
+        await settle();
+      },
+      get stopped() {
+        return signal.aborted;
+      },
+    };
+  }
+
+  /** A thread whose reply ended with images still being made. */
+  async function threadMaking(...labels: string[]) {
+    await send("Draw it", "t1");
+    const cli = sdk.processes[0]!;
+    cli.echoPromptIds = true;
+    cli.init("s1");
+    await settle();
+    const jobs = labels.map(job);
+    cli.say("I'm on it.");
+    cli.result();
+    await settle();
+    return { cli, jobs };
+  }
+  const images = () =>
+    events.flatMap((e) => (e.kind === "image" ? [[e.runId, e.name]] : []));
+
+  test("shows while it is made, holds the process, then the agent comes back with it", async () => {
+    const { cli, jobs } = await threadMaking("Image: a red fox");
+    expect(tasks.s1).toMatchObject([{ label: "Image: a red fox" }]);
+    await advance(3 * IDLE);
+    expect(cli.inputEnded).toBe(false);
+
+    await jobs[0]!.finish(made("fox"));
+    expect(tasks.s1).toEqual([]);
+    const { runId, reason } = wakes[0]!;
+    expect(reason).toBe("“Image: a red fox” finished");
+    expect(kinds(runId)).toEqual(["run-started", "image"]);
+    expect(cli.inputs[1]).toContain("Generated fox.");
+    expect(wakeFromTranscript(cli.inputs[1]!)).toBe(reason);
+
+    cli.say("Here's your fox.");
+    cli.result();
+    await settle();
+    expect(kinds(runId).slice(2)).toEqual(["text", "run-finished"]);
+  });
+
+  test("the user can keep chatting; the image shows at once, the agent follows up after", async () => {
+    const { cli, jobs } = await threadMaking("Image: a red fox");
+    await send("What's on my calendar?", "t2", "s1");
+    await jobs[0]!.finish(made("fox"));
+    expect(images().map(([, name]) => name)).toEqual(["fox"]);
+    expect(events.find((e) => e.kind === "image")).toMatchObject({
+      sessionId: "s1",
+    });
+    expect(cli.inputs.length).toBe(2);
+
+    cli.say("Nothing today.");
+    cli.result();
+    await settle();
+    expect(texts("t2")).toEqual(["Nothing today."]);
+    expect(kinds("t2").pop()).toBe("run-finished");
+    expect(wakes.length).toBe(1);
+    expect(cli.inputs[2]).toContain("Generated fox.");
+  });
+
+  test("several images: each shows when ready, the agent comes back once", async () => {
+    const { cli, jobs } = await threadMaking("Image: a", "Image: b");
+    await jobs[1]!.finish(made("b"));
+    expect(images().map(([, name]) => name)).toEqual(["b"]);
+    expect(wakes).toEqual([]);
+    await advance(3 * IDLE);
+    expect(cli.inputEnded).toBe(false);
+    await jobs[0]!.finish({ ok: false, result: "No credits.", images: [] });
+    expect(wakes.map((w) => w.reason)).toEqual([
+      "“Image: b” finished, “Image: a” failed",
+    ]);
+    expect(cli.inputs.length).toBe(2);
+    expect(cli.inputs[1]).toContain("No credits.");
+  });
+
+  test("Stop cancels it: no reply, but the agent knows", async () => {
+    const { cli, jobs } = await threadMaking("Image: a red fox");
+    const id = tasks.s1![0]!.id;
+    expect(await agent.stopBackgroundTask("s1", id)).toBe(true);
+    await settle();
+    expect(jobs[0]!.stopped).toBe(true);
+    expect(tasks.s1).toEqual([]);
+    await jobs[0]!.finish(made("fox"));
+    expect(images()).toEqual([]);
+    expect(wakes).toEqual([]);
+    expect(cli.quiet.map((t) => wakeFromTranscript(t))).toEqual([
+      "“Image: a red fox” was stopped",
+    ]);
+  });
+
+  test("a message sent during the follow-up waits its turn and gets its own answer", async () => {
+    const { cli, jobs } = await threadMaking("Image: a red fox");
+    await jobs[0]!.finish(made("fox"));
+    await send("Make it blue", "t2", "s1");
+    expect(cli.inputs.length).toBe(2);
+    cli.say("Here's your fox.");
+    cli.result();
+    await settle();
+    expect(cli.inputs[2]).toBe("Make it blue");
+    cli.say("On it.");
+    cli.result();
+    await settle();
+    expect(texts("t2")).toEqual(["On it."]);
+  });
+
+  test("deleting the thread, or a crash, cancels it", async () => {
+    const { cli, jobs } = await threadMaking("Image: a red fox");
+    cli.crash();
+    await settle();
+    expect(jobs[0]!.stopped).toBe(true);
+    expect(lost).toEqual([["Image: a red fox"]]);
+    await jobs[0]!.finish(made("fox"));
+    expect(images()).toEqual([]);
+  });
+
+  test("scheduled and other headless runs can't come back, so they get no background jobs", async () => {
+    startJob = () => {};
+    agent.startRun({
+      workspaceId: "ws",
+      workspacePath: `${home.workspace}-b`,
+      prompt: "Briefing",
+      runId: "b1",
+      background: true,
+    });
+    await settle();
+    expect(startJob).toBeUndefined();
   });
 });
 

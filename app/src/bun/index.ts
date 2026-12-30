@@ -158,6 +158,7 @@ import {
   makeAppRuntime,
 } from "./runtime/AppRuntime";
 import { backgroundLoops, type LoopSpec } from "./runtime/BackgroundLoops";
+import type { StartJob } from "./services/BackgroundWork";
 import { BackgroundRuns } from "./services/BackgroundRuns";
 import { schedulerLoops } from "./services/SchedulerLoop";
 import { PerfMonitor } from "./services/PerfMonitor";
@@ -518,7 +519,7 @@ const imageGeneration = appRuntime.runSync(Effect.service(ImageGeneration));
 /** generate_image's backend: one request through ImageGeneration, settled
  *  into images or the sentence the user should read. Bounded, so a wedged
  *  provider can't hold the agent's turn forever. */
-const generateImage: GenerateImage = (req) =>
+const generateImage: GenerateImage = (req, signal) =>
   appRuntime.runPromise(
     imageGeneration.generate(req).pipe(
       Effect.timeoutOrElse({
@@ -546,6 +547,7 @@ const generateImage: GenerateImage = (req) =>
         ),
       ),
     ),
+    { signal }, // stopping the image interrupts the request
   );
 
 const drive = new GoogleDriveService(
@@ -631,6 +633,7 @@ function buildMcpServers(
   workspaceId: string,
   workspacePath: string,
   env: Record<string, string>,
+  startJob?: StartJob,
 ): Record<string, McpServerConfig> {
   const servers: Record<string, McpServerConfig> = {};
   try {
@@ -669,7 +672,7 @@ function buildMcpServers(
   // artifacts/), the inline email-draft card, and long-term memory recall.
   servers[ARTIFACTS_SERVER] = buildArtifactToolsServer(workspacePath);
   servers[EMAIL_SERVER] = buildEmailToolsServer();
-  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage);
+  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage, startJob);
   servers[MEMORY_SERVER] = buildMemoryToolsServer(workspacePath, {
     index: memoryIndex,
     sync: () => syncMemory(workspaceId, workspacePath),

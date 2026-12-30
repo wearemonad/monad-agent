@@ -381,8 +381,12 @@ export class SessionStore {
         const content = m?.content;
         if (typeof content === "string") {
           const wake = role === "user" ? wakeFromTranscript(content) : null;
-          if (wake) items.push({ type: "wake", text: wake });
-          else if (isVisibleReplayText(content)) {
+          if (wake) {
+            items.push({ type: "wake", text: wake });
+            for (const note of content.split("</task-notification>"))
+              for (const img of parseImageToolResult(note))
+                items.push({ type: "image", ...img });
+          } else if (isVisibleReplayText(content)) {
             items.push(
               role === "user"
                 ? { type: "user", text: withoutUltrathink(content) }

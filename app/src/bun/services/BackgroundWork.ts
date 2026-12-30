@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   SDKMessage,
   SessionCronSummary,
@@ -9,6 +9,7 @@ import {
   labelFromSummary,
   taskOutcome,
 } from "../../shared/backgroundTasks";
+import type { GeneratedImage } from "../../shared/images";
 import { redactSecrets } from "./PermissionBroker";
 
 const KINDS: Record<string, BackgroundTaskKind> = {
@@ -41,13 +42,32 @@ export type Cancellations = {
   add: (id: string, promptHash: string) => void;
 };
 
-/** What one live session left running after its replies, read from the CLI's
- *  own messages: commands, subagents, workflows and tools in the background,
- *  plus check-ins the agent scheduled for itself. All of it lives in the CLI
- *  process, so the session must outlive it. */
+/** Work Monad itself does for the agent while the chat goes on (making an
+ *  image). */
+export type Job = {
+  label: string;
+  /** `signal` fires when the user stops it or the session goes. */
+  run: (signal: AbortSignal) => Promise<JobResult>;
+};
+export type JobResult = {
+  ok: boolean;
+  /** What to tell the agent. */
+  result: string;
+  images: GeneratedImage[];
+};
+export type StartJob = (job: Job) => void;
+/** A job that ended, to be told to the agent. */
+export type JobReport = JobResult & { id: string; label: string };
+
+/** What one live session left running after its replies. Commands, subagents,
+ *  workflows, tools and scheduled check-ins live in the CLI process and are
+ *  read from its messages; jobs are Monad's own. The agent has to hear about
+ *  all of it, so the session must outlive it. */
 export class BackgroundWork {
   private tasks = new Map<string, Task>();
   private scheduled: Scheduled[] = [];
+  private jobs = new Map<string, BackgroundTask & { abort: AbortController }>();
+  private reports: JobReport[] = [];
   /** Cancellations as last read, plus this process's own: a read that fails
    *  later must not bring a cancelled check-in back. */
   private cancelled: Record<string, string> = {};
@@ -63,7 +83,12 @@ export class BackgroundWork {
 
   /** Anything the process must stay up for. */
   get pending(): boolean {
-    return this.tasks.size > 0 || this.scheduled.length > 0;
+    return (
+      this.tasks.size > 0 ||
+      this.scheduled.length > 0 ||
+      this.jobs.size > 0 ||
+      this.reports.length > 0
+    );
   }
 
   /** Whether this task is running here right now. */
@@ -78,6 +103,7 @@ export class BackgroundWork {
       .map(({ parentId: _, ...task }) => task);
     return [
       ...shown,
+      ...[...this.jobs.values()].map(({ abort: _, ...task }) => task),
       ...this.scheduled.map(
         ({ promptHash: _, recurring: __, ...task }) => task,
       ),
@@ -137,6 +163,50 @@ export class BackgroundWork {
         break;
       }
     }
+  }
+
+  startJob(label: string): { id: string; signal: AbortSignal } {
+    const id = randomUUID();
+    const abort = new AbortController();
+    this.jobs.set(id, {
+      id,
+      kind: "tool",
+      label: redactSecrets(label),
+      startedAt: Date.now(),
+      abort,
+    });
+    this.onChange(this.list());
+    return { id, signal: abort.signal };
+  }
+
+  /** A job ended by itself. False when it had been stopped: nobody wants its
+   *  result any more. */
+  finishJob(id: string, result: JobResult): boolean {
+    const job = this.jobs.get(id);
+    if (!job) return false;
+    this.jobs.delete(id);
+    this.reports.push({ ...result, id, label: job.label });
+    this.onChange(this.list());
+    return true;
+  }
+
+  /** Stop a job; its name, or null when it isn't running. */
+  stopJob(id: string): string | null {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    this.jobs.delete(id);
+    job.abort.abort();
+    this.onChange(this.list());
+    return job.label;
+  }
+
+  /** What the agent should hear now. Jobs started together are told together:
+   *  nothing until the last one is done. */
+  takeReports(): JobReport[] {
+    if (this.jobs.size) return [];
+    const reports = this.reports;
+    this.reports = [];
+    return reports;
   }
 
   /** The Stop hook's list of everything scheduled to wake this session. */
@@ -219,6 +289,9 @@ export class BackgroundWork {
     if (!this.pending) return;
     this.tasks.clear();
     this.scheduled = [];
+    for (const job of this.jobs.values()) job.abort.abort();
+    this.jobs.clear();
+    this.reports = [];
     this.onChange([]);
   }
 }

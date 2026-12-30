@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { taskNotification } from "../../shared/backgroundTasks";
+import { formatImageMarker } from "../../shared/images";
 import { condenseLastExchange } from "./memoryCapture";
 import { SessionStore } from "./SessionStore";
 import {
@@ -55,6 +57,29 @@ test("a task notification replays as the reason the agent came back", async () =
     { type: "assistant", text: "All crops look right." },
     { type: "wake", text: "“Review the mix” failed" },
     { type: "assistant", text: "The review failed." },
+  ]);
+});
+
+test("images made in the background replay after the note, all of them", async () => {
+  const done = (id: string, label: string, name: string) =>
+    taskNotification({
+      id,
+      label,
+      status: "completed",
+      result: `Generated.\n${formatImageMarker([{ path: `/i/${name}`, name }])}`,
+    });
+  const { sid } = thread([
+    "Draw a fox and an owl",
+    "On it.",
+    `${done("1", "Image: a fox", "fox.png")}\n${done("2", "Image: an owl", "owl.png")}`,
+    "Here they are.",
+  ]);
+  const { items } = await new SessionStore().history(home.workspace, sid);
+  expect(items.slice(2)).toEqual([
+    { type: "wake", text: "“Image: a fox” finished, “Image: an owl” finished" },
+    { type: "image", path: "/i/fox.png", name: "fox.png" },
+    { type: "image", path: "/i/owl.png", name: "owl.png" },
+    { type: "assistant", text: "Here they are." },
   ]);
 });
 

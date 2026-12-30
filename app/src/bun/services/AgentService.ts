@@ -32,7 +32,11 @@ import {
 import { artifactOpFromToolName } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
-import { GENERATE_IMAGE_TOOL, parseImageToolResult } from "../../shared/images";
+import {
+  GENERATE_IMAGE_TOOL,
+  imageStarted,
+  parseImageToolResult,
+} from "../../shared/images";
 import type { EmailDraftData } from "../../shared/ipc";
 import {
   backgroundPolicyHint,
@@ -41,12 +45,20 @@ import {
 } from "./ingestPolicy";
 import { MEMORY_WRITE_TOOL } from "../../shared/memory";
 import { Effect, ManagedRuntime } from "effect";
-import type {
-  BackgroundTask,
-  BackgroundTasksBySession,
+import {
+  type BackgroundTask,
+  type BackgroundTasksBySession,
+  taskNotification,
+  taskOutcome,
 } from "../../shared/backgroundTasks";
 import { type AgentSession, AgentSessions, QUITTING } from "./AgentSession";
-import { BackgroundWork } from "./BackgroundWork";
+import {
+  BackgroundWork,
+  type Job,
+  type JobReport,
+  type JobResult,
+  type StartJob,
+} from "./BackgroundWork";
 import {
   BACKGROUND_STALL_MS,
   BackgroundRuns,
@@ -369,6 +381,8 @@ export class AgentService {
       workspaceId: string,
       workspacePath: string,
       env: Record<string, string>,
+      /** Set for chats: tools may do slow work in the background with it. */
+      startJob?: StartJob,
     ) => Record<string, McpServerConfig>,
     /** Workspace permission profile check (always-allow rules). */
     private isAlwaysAllowed: (workspaceId: string, toolName: string) => boolean,
@@ -666,6 +680,28 @@ export class AgentService {
     for (const s of this.live.values()) {
       if (s.sessionId !== sessionId) continue;
       if (s.work.cancelScheduled(taskId)) return true;
+      const label = s.work.stopJob(taskId);
+      if (label) {
+        // For the agent to know, not to answer.
+        s.session.send({
+          type: "user",
+          uuid: randomUUID(),
+          message: {
+            role: "user",
+            content: taskNotification({
+              id: taskId,
+              label,
+              status: "stopped",
+              result: "The user stopped it. Nothing was made.",
+            }),
+          },
+          parent_tool_use_id: null,
+          shouldQuery: false,
+        });
+        // It may have been the last one the others were waiting for.
+        this.reportJobs(s);
+        return true;
+      }
       if (!s.query || !s.work.has(taskId)) continue;
       await s.query.stopTask(taskId);
       return true;
@@ -965,6 +1001,7 @@ export class AgentService {
     const { env, mcpServers, promptAppend, authOpts } = this.prepareRun(
       auth,
       opts,
+      (job) => this.startJob(s, job),
     );
     const cfg = claudeRunConfig(opts.runOptions);
     const flags = flagSettings(cfg);
@@ -1058,7 +1095,7 @@ export class AgentService {
       const labels = s.work.list().map((t) => t.label);
       s.work.clear();
       // The user is waiting for something that won't come.
-      if (error !== QUITTING)
+      if (error !== QUITTING && labels.length)
         this.oneShot.onWorkLost?.({ workspaceId: s.workspaceId, labels });
     }
     if (error !== QUITTING) this.startQueued(s);
@@ -1178,7 +1215,7 @@ export class AgentService {
           // Only the agent talking starts a turn. A bare user message is the
           // CLI's echo of a control request (setModel).
           if (msg.type === "user" || s.session.closing) break;
-          this.beginWake(s);
+          this.beginWake(s, s.work.takeWakeReason());
         }
         const runId = s.turnRunId!;
         if (
@@ -1308,6 +1345,7 @@ export class AgentService {
     if (s.retiring && !s.work.pending) this.disposeLive(s.key);
     else this.keepWarm(s);
     this.startQueued(s);
+    this.reportJobs(s);
   }
 
   private startQueued(s: LiveSession): void {
@@ -1324,11 +1362,53 @@ export class AgentService {
     else s.session.idle();
   }
 
-  /** The CLI started a turn nobody asked for: background work ended, or a
-   *  check-in came due. It becomes a run of its own in the thread. */
-  private beginWake(s: LiveSession): void {
+  /** Do a job for the agent while the chat goes on. */
+  private startJob(s: LiveSession, job: Job): void {
+    const { id, signal } = s.work.startJob(job.label);
+    void job
+      .run(signal)
+      .catch((e): JobResult => ({ ok: false, result: friendly(e), images: [] }))
+      .then((result) => {
+        if (!s.work.finishJob(id, result) || this.reportJobs(s)) return;
+        // The agent hears of it later (it is mid-turn, or other jobs still
+        // run); the user needn't wait.
+        for (const image of result.images)
+          this.emit({
+            kind: "image",
+            runId: id,
+            sessionId: s.sessionId,
+            ...image,
+          });
+      });
+  }
+
+  /** Between turns, tell the agent about the jobs that ended: a turn of its
+   *  own. False when there is nothing to tell yet, or it has to wait. */
+  private reportJobs(s: LiveSession): boolean {
+    if (s.turnRunId !== null || s.session.closing) return false;
+    const reports = s.work.takeReports();
+    if (!reports.length) return false;
+    const status = (r: JobReport) => (r.ok ? "completed" : "failed");
+    const runId = this.beginWake(
+      s,
+      reports.map((r) => taskOutcome(r.label, status(r))).join(", "),
+    );
+    for (const image of reports.flatMap((r) => r.images))
+      this.emit({ kind: "image", runId, ...image });
+    this.sendPrompt(
+      s,
+      reports
+        .map((r) => taskNotification({ ...r, status: status(r) }))
+        .join("\n"),
+    );
+    return true;
+  }
+
+  /** A turn nobody asked for: the CLI started one because background work
+   *  ended or a check-in came due, or Monad has a job's result to tell. It
+   *  becomes a run of its own in the thread. */
+  private beginWake(s: LiveSession, reason: string): string {
     const runId = randomUUID();
-    const reason = s.work.takeWakeReason();
     this.startTurn(s, runId, { wake: true });
     this.logActivity(s.workspacePath, {
       kind: "run-started",
@@ -1350,6 +1430,7 @@ export class AgentService {
       wake: reason,
     });
     this.replayBetweenTurns(s, runId);
+    return runId;
   }
 
   /** The session's bookkeeping for a turn starting on a warm process. */
@@ -1378,7 +1459,8 @@ export class AgentService {
   /** Whether a result ends the turn in flight, rather than one the CLI put in
    *  front of the user's message. */
   private answersTurn(s: LiveSession, msg: SDKResultMessage): boolean {
-    if (s.abortedTurn || s.wake) return true;
+    // In a turn the CLI started, there is no message to match.
+    if (s.abortedTurn || (s.wake && !s.promptId)) return true;
     const answered =
       msg.user_message_uuids ??
       (msg.user_message_uuid ? [msg.user_message_uuid] : []);
@@ -1386,6 +1468,7 @@ export class AgentService {
       s.echoesPromptIds = true;
       return true;
     }
+    if (answered.length) return false;
     if (msg.origin?.kind === "task-notification") return false;
     // A check-in's result carries no origin; a failure may belong to anyone.
     return !s.echoesPromptIds || msg.is_error;
@@ -1497,6 +1580,7 @@ export class AgentService {
   private prepareRun(
     auth: AuthStrategy,
     opts: { workspaceId: string; workspacePath: string },
+    startJob?: StartJob,
   ): {
     env: Record<string, string>;
     mcpServers: Record<string, McpServerConfig>;
@@ -1523,6 +1607,7 @@ export class AgentService {
       opts.workspaceId,
       opts.workspacePath,
       env,
+      startJob,
     );
     // Memory injection: the working-memory snapshot rides the system prompt so
     // a fresh session already knows active threads/facts/decisions.
@@ -2056,6 +2141,7 @@ export class AgentService {
                 }
                 continue;
               }
+              if (!block.is_error && imageStarted(block.content)) continue;
               // Failed: the tool row (with the failure message) stays visible.
               this.emit({
                 kind: "tool-call",

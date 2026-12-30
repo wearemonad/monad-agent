@@ -43,6 +43,17 @@ export function labelFromSummary(summary: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
+/** What Monad tells the agent when work it ran for it ends. The CLI words its
+ *  own tasks' ends the same way, so transcripts replay both alike. */
+export function taskNotification(n: {
+  id: string;
+  label: string;
+  status: "completed" | "failed" | "stopped";
+  result: string;
+}): string {
+  return `<task-notification>\n<task-id>${n.id}</task-id>\n<status>${n.status}</status>\n<summary>${n.label}</summary>\n<result>${n.result}</result>\n</task-notification>`;
+}
+
 /** A saved transcript's task-notification message → the same line the live
  *  chat showed. Null when the text isn't one. */
 export function wakeFromTranscript(text: string): string | null {
