@@ -41,13 +41,13 @@ function transcript(
   });
 }
 
-const useImageTool = (id: string) => ({
+const useImageTool = (id: string, tool = "generate_image") => ({
   role: "assistant" as const,
   content: [
     {
       type: "tool_use",
       id,
-      name: "mcp__images__generate_image",
+      name: `mcp__images__${tool}`,
       input: { prompt: "a red fox" },
     },
   ],
@@ -93,6 +93,35 @@ describe("history replay: generate_image", () => {
       { type: "image", path: "/imgs/b1/image-1.png", name: "image-1.png" },
       { type: "assistant", text: "Here's your fox." },
     ]);
+  });
+
+  test("images the agent made itself replay the same way", async () => {
+    const sid = randomUUID();
+    const images = [
+      { path: "/imgs/b2/a.png", name: "a.png" },
+      { path: "/imgs/b2/b.png", name: "b.png" },
+    ];
+    writeSession(home.workspace, sid, [
+      ...transcript(sid, home.workspace, [
+        { role: "user", content: "Put our logo on two cards" },
+        useImageTool("s1", "show_images"),
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "s1",
+              content: [{ type: "text", text: formatImageMarker(images) }],
+            },
+          ],
+        },
+      ]),
+      aiTitleLine(sid, "Cards"),
+    ]);
+    const { items } = await new SessionStore().history(home.workspace, sid);
+    expect(items.slice(1)).toEqual(
+      images.map((i) => ({ type: "image" as const, ...i })),
+    );
   });
 
   test("a failed generation replays as a tool row with its message", async () => {

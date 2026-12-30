@@ -33,7 +33,7 @@ import { artifactOpFromToolName } from "../../shared/artifacts";
 import { readArtifact } from "./artifactTools";
 import { DRAFT_EMAIL_TOOL, parseEmailDraftInput } from "../../shared/email";
 import {
-  GENERATE_IMAGE_TOOL,
+  isImageTool,
   imageStarted,
   parseImageToolResult,
 } from "../../shared/images";
@@ -349,7 +349,7 @@ export class AgentService {
     string,
     { runId: string; draft: EmailDraftData; name: string; inputSummary: string }
   >();
-  /** And for generate_image → the images, shown inline in the chat. */
+  /** And for the image tools → the images, shown inline in the chat. */
   private pendingImages = new Map<
     string,
     { runId: string; name: string; inputSummary: string }
@@ -2112,7 +2112,7 @@ export class AgentService {
               });
               continue;
             }
-            if (block.name === GENERATE_IMAGE_TOOL) {
+            if (isImageTool(block.name)) {
               this.pendingImages.set(block.id, {
                 runId,
                 name: block.name,

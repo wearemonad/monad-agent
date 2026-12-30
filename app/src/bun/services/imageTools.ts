@@ -10,6 +10,7 @@ import {
   type ImageSource,
 } from "../../shared/images";
 import type { JobResult, StartJob } from "./BackgroundWork";
+import type { ImageFiles } from "./images/imageFiles";
 
 /** What the tool needs from the backend: one image request, settled into
  *  images or the sentence the user should read. */
@@ -25,23 +26,33 @@ export type GenerateImage = (
 export const IMAGE_TOOL_TIMEOUT_MS = 5 * 60_000;
 
 /** In-process MCP server giving the agent image generation — whichever model
- *  Settings → Image models routes to (Codex's gpt-image by default). */
+ *  Settings → Image models routes to (Codex's gpt-image by default) — and a
+ *  way to show the images it makes itself. */
 export function buildImageToolsServer(
   generate: GenerateImage,
+  files: ImageFiles,
   startJob?: StartJob,
 ) {
   return createSdkMcpServer({
     name: IMAGES_SERVER,
     version: "1.0.0",
     instructions:
-      "Generates images and shows them in the chat. Use generate_image whenever the user asks you to create, draw, design or render a picture, illustration, logo, mockup or photo. You can't see the result, so don't describe it in detail.",
-    tools: [buildGenerateImageTool(generate, startJob)],
+      "Generates images and shows them in the chat. Use generate_image whenever the user asks you to create, draw, design or render a picture, illustration, card, logo, mockup or photo, branded ones included: pass the logo and other brand images as reference_images, and put the brand's colours (hex), typeface and style in the prompt. For variants, call it once for each in the same turn. You aren't shown the result, so don't describe it in detail.\nBuild an image yourself (HTML, SVG, a script) only when something in it has to be exact, such as small text, data, or a logo that came out wrong; generate the artwork first if there is any, and put the exact part on top. Then call show_images with the finished files: the user doesn't see an image that is only saved to disk.",
+    tools: [
+      buildGenerateImageTool(generate, files, startJob),
+      buildShowImagesTool(files),
+    ],
     // Explicit, so an MCP_TOOL_TIMEOUT in a workspace .env (a value meant
     // for quick tools) can't cut an image off mid-generation. Just above the
     // backend's own 4-minute bound, which answers with a readable error.
     timeout: IMAGE_TOOL_TIMEOUT_MS,
   });
 }
+
+/** The most reference images every provider takes (fal's limit). */
+const MAX_REFERENCES = 4;
+
+const text = (t: string) => [{ type: "text" as const, text: t }];
 
 /** The image's name in the thread's background work. */
 function imageLabel(name: string): string {
@@ -56,6 +67,7 @@ function imageLabel(name: string): string {
  *  reply) the call lasts as long as the image takes. */
 export function buildGenerateImageTool(
   generate: GenerateImage,
+  files: ImageFiles,
   startJob?: StartJob,
 ) {
   const make = async (
@@ -94,10 +106,26 @@ export function buildGenerateImageTool(
         .enum(["square", "portrait", "landscape"])
         .optional()
         .describe("Shape of the image (default square)"),
+      reference_images: z
+        .array(z.string())
+        .max(MAX_REFERENCES)
+        .optional()
+        .describe(
+          "Paths of image files to work from: a logo to include, a photo, a style to match, an earlier version to change. PNG, JPEG or WebP, in the workspace or a temp folder. Say in the prompt what each one is for.",
+        ),
     },
-    async ({ prompt, title, aspect }) => {
-      const req = { prompt, ...(aspect ? { aspect } : {}) };
-      const text = (t: string) => [{ type: "text" as const, text: t }];
+    async ({ prompt, title, aspect, reference_images }) => {
+      let references: string[];
+      try {
+        references = files.references(reference_images ?? []);
+      } catch (e) {
+        return { content: text((e as Error).message), isError: true };
+      }
+      const req = {
+        prompt,
+        ...(aspect ? { aspect } : {}),
+        ...(references.length ? { references } : {}),
+      };
       if (startJob) {
         startJob({
           label: imageLabel(title || prompt),
@@ -113,6 +141,39 @@ export function buildGenerateImageTool(
       return ok
         ? { content: [...text(result), ...text(formatImageMarker(images))] }
         : { content: text(result), isError: true };
+    },
+  );
+}
+
+/** Puts image files the agent already has in the chat, where generated ones
+ *  go. Exported for tests, like buildGenerateImageTool. */
+export function buildShowImagesTool(files: ImageFiles) {
+  return tool(
+    "show_images",
+    "Show image files to the user in the chat, where they can view and download them. For images you made yourself (rendered, composed, edited, converted) or found for the user; generate_image already shows its own. Pass a set in one call so it appears together, finished versions only.",
+    {
+      paths: z
+        .array(z.string())
+        .min(1)
+        .max(12)
+        .describe(
+          "Image files (PNG, JPEG, WebP or GIF), in the workspace or a temp folder",
+        ),
+    },
+    async ({ paths }) => {
+      try {
+        const images = files.keep(paths.map(files.resolve));
+        return {
+          content: [
+            ...text(
+              `${images.length} image(s) are now shown in the chat. Don't repeat them in your reply.`,
+            ),
+            ...text(formatImageMarker(images)),
+          ],
+        };
+      } catch (e) {
+        return { content: text((e as Error).message), isError: true };
+      }
     },
   );
 }

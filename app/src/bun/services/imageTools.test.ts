@@ -1,14 +1,35 @@
 import { describe, expect, test } from "bun:test";
+import * as path from "node:path";
 import { imageStarted, parseImageToolResult } from "../../shared/images";
 import type { StartJob } from "./BackgroundWork";
-import { buildGenerateImageTool, type GenerateImage } from "./imageTools";
+import type { ImageFiles } from "./images/imageFiles";
+import {
+  buildGenerateImageTool,
+  buildShowImagesTool,
+  type GenerateImage,
+} from "./imageTools";
 
 // The generate_image tool the Claude agent calls. It answers the model in
 // text, and carries the image paths in a form the chat (live and replayed)
 // reads back.
 
+/** Files that are all fine, except one named "missing.png". */
+const files: ImageFiles = {
+  resolve: (file) => {
+    if (file === "missing.png")
+      throw new Error("There is no file at missing.png.");
+    return `/ws/${file}`;
+  },
+  references: (all) => all.map(files.resolve),
+  keep: (all) =>
+    all.map((p) => ({ path: `/kept${p}`, name: path.basename(p) })),
+};
+
 const call = (generate: GenerateImage, input: Record<string, unknown>) =>
-  buildGenerateImageTool(generate).handler(input as any, {});
+  buildGenerateImageTool(generate, files).handler(input as any, {});
+
+const textOf = (result: { content: unknown[] }) =>
+  result.content.map((c: any) => c.text).join("\n");
 
 describe("generate_image", () => {
   test("a generated image comes back as a result the chat can show", async () => {
@@ -52,14 +73,14 @@ describe("generate_image", () => {
         source: "codex",
       };
     };
-    const result = await buildGenerateImageTool(generate, (j) => {
+    const result = await buildGenerateImageTool(generate, files, (j) => {
       jobs.push(j);
     }).handler({ prompt: "A red fox\nin <snow>, by night" } as any, {});
 
     expect(result.isError).toBeFalsy();
     expect(imageStarted(result.content)).toBe(true);
     expect(jobs.map((j) => j.label)).toEqual(["Image: A red fox"]);
-    await buildGenerateImageTool(generate, (j) => {
+    await buildGenerateImageTool(generate, files, (j) => {
       jobs.push(j);
     }).handler(
       { prompt: "A long prompt…", title: "red <fox> icon" } as any,
@@ -91,5 +112,50 @@ describe("generate_image", () => {
     expect(parseImageToolResult(result.content)).toEqual([]);
     const text = result.content.map((c: any) => c.text).join("\n");
     expect(text).toContain("Your Codex sign-in has expired.");
+  });
+
+  test("reference images reach the provider as real files", async () => {
+    const asked: unknown[] = [];
+    const generate: GenerateImage = async (req) => {
+      asked.push(req);
+      return { ok: true, images: [], source: "codex" };
+    };
+    await call(generate, { prompt: "a card", reference_images: ["logo.png"] });
+    expect(asked).toEqual([{ prompt: "a card", references: ["/ws/logo.png"] }]);
+  });
+
+  test("a reference that can't be used is said at once, with no image started", async () => {
+    const jobs: unknown[] = [];
+    const never: GenerateImage = () => Promise.reject(new Error("generated"));
+    const result = await buildGenerateImageTool(never, files, (j) => {
+      jobs.push(j);
+    }).handler(
+      { prompt: "a card", reference_images: ["missing.png"] } as any,
+      {},
+    );
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("There is no file at missing.png.");
+    expect(jobs).toEqual([]);
+  });
+});
+
+describe("show_images", () => {
+  const show = (paths: string[]) =>
+    buildShowImagesTool(files).handler({ paths }, {});
+
+  test("puts a whole set in the chat from one call", async () => {
+    const result = await show(["v1.png", "v2.png"]);
+    expect(result.isError).toBeFalsy();
+    expect(parseImageToolResult(result.content)).toEqual([
+      { path: "/kept/ws/v1.png", name: "v1.png" },
+      { path: "/kept/ws/v2.png", name: "v2.png" },
+    ]);
+  });
+
+  test("shows nothing when one of them can't be used", async () => {
+    const result = await show(["v1.png", "missing.png"]);
+    expect(result.isError).toBe(true);
+    expect(parseImageToolResult(result.content)).toEqual([]);
+    expect(textOf(result)).toContain("missing.png");
   });
 });

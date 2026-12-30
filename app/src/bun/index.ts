@@ -78,6 +78,7 @@ import {
   sdkCodexTurn,
 } from "./services/images/codexProvider";
 import { makeHttpImageProvider } from "./services/images/httpProviders";
+import { imageFiles } from "./services/images/imageFiles";
 import {
   chooseImageSource,
   ImageGeneration,
@@ -673,7 +674,15 @@ function buildMcpServers(
   // artifacts/), the inline email-draft card, and long-term memory recall.
   servers[ARTIFACTS_SERVER] = buildArtifactToolsServer(workspacePath);
   servers[EMAIL_SERVER] = buildEmailToolsServer();
-  servers[IMAGES_SERVER] = buildImageToolsServer(generateImage, startJob);
+  servers[IMAGES_SERVER] = buildImageToolsServer(
+    generateImage,
+    imageFiles({
+      workspacePath,
+      generatedDirs: generatedImageDirs(),
+      keepDir: monadImagesDir(),
+    }),
+    startJob,
+  );
   servers[MEMORY_SERVER] = buildMemoryToolsServer(workspacePath, {
     index: memoryIndex,
     sync: () => syncMemory(workspaceId, workspacePath),
@@ -1397,13 +1406,14 @@ function briefingPrompts(ws: Pick<WorkspaceInfo, "jobs">): string[] {
 const MAX_CHAT_PREVIEW_BYTES = 8 * 1024 * 1024;
 const MAX_CHAT_FILE_BYTES = 50 * 1024 * 1024;
 
-/** The real path of a generated image the webview asked for, or null:
- *  Codex's generated_images or Monad's own (API-key image providers). */
+/** Where generated images live: Codex's folder, and Monad's own. */
+function generatedImageDirs(): string[] {
+  return [path.join(codexHome(), "generated_images"), monadImagesDir()];
+}
+
+/** The real path of a generated image the webview asked for, or null. */
 function generatedImagePath(file: string): string | null {
-  return servableImagePath(file, [
-    path.join(codexHome(), "generated_images"),
-    monadImagesDir(),
-  ]);
+  return servableImagePath(file, generatedImageDirs());
 }
 
 const downloadsDir = () => path.join(os.homedir(), "Downloads");
