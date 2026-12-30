@@ -72,15 +72,15 @@ type Entry = {
   disabledSkills?: string[];
 };
 
-/** Tools that are safe to auto-approve in any workspace: read-only tools, the
- *  artifact tools (which only write inside the workspace's artifacts/), and
- *  the email card tool (pure presentation — sending is a human click), and
- *  generate_image (only makes a picture, shown in the chat). */
 /** Tools a `prefix*` rule doesn't cover: they reach people outside (calendar
  *  invitations are emailed at once), so the user must have allowed this very
  *  tool — "every Google tool" isn't a yes to sending invitations. */
 const EXACT_RULE_ONLY = new Set(["mcp__google__calendar_create_event"]);
 
+/** Tools that are safe to auto-approve in any workspace: read-only tools, the
+ *  artifact tools (which only write inside the workspace's artifacts/), and
+ *  the email card tool (pure presentation — sending is a human click), and
+ *  generate_image (only makes a picture, shown in the chat). */
 const DEFAULT_ALWAYS_ALLOW = [
   "Read",
   "Glob",
